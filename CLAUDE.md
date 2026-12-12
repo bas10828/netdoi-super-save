@@ -66,6 +66,12 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Ran setup.ps1 on this PC (user `This PC`, share `C:\Users\This PC\Desktop\Netdoi Share`). Found bug: fresh install with no config.json never started (`refresh_config()` returns on missing file → "cannot load config.json"). Fixed in `main()`: create config via `load_config()` first. This was why double-clicking setup.bat "didn't work" (it said finished but app never started). setup.ps1 now prints the log tail and fails if the port never opens. Tested double-click path (cmd /c setup.bat) with and without config.json: pass. uninstall.ps1: fixed `$local` list (one file → string, `+=` concatenated paths); tested `-NoFirewall` answering n/n, then setup.bat again: pass. Committed + pushed 2026-12-12.
 - Firewall rule present (Private+Domain, this pythonw). Network "Cisco_test" = Private. LAN IPs 192.168.200.26 / 192.168.114.125.
 
+## Idea saved, not started: Cloudflare quick tunnel (2026-12-12)
+- User wants an on/off button for a temporary `cloudflared tunnel --url http://127.0.0.1:8765` (random trycloudflare.com URL) so people outside the LAN can swap files. Temporary is fine (URL changes each start). Share folder is normally empty (just a phone<->PC transfer spot), so guest delete/rename limits are NOT important to the user.
+- Still worth doing when built: login rate limit / longer PIN while tunnel is on, block screen capture + clipboard for requests with `Cf-Connecting-IP`, tray toggle + show URL/QR, setup installs cloudflared (winget). CF free limit 100 MB per upload request (chunked upload needed for bigger).
+- User said "not now, just note it" (low tokens).
+- User confirmed (2026-12-12): tunnel visitors must NOT get screen capture or the text/clipboard panel (pull, history, send). Files only. LAN phone keeps everything.
+
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).
 - Crumb row is crowded at 390 px since "โฟลเดอร์ใหม่" was added (current folder name gets cut) — offered to rearrange.
