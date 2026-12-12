@@ -58,9 +58,13 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Tests can leave the test string `S/N ZAT309N118941…` on the PC clipboard; a later phone "pull" then stores it in clips.json (found + removed once, 2026-11-27).
 
 ## Setup (2026-11-28)
-- `setup.bat` → `setup.ps1` (ASCII only: PowerShell 5.1 reads BOM-less files as ANSI). Python 3.12 (py -3.12 / known paths, else winget, else python.org 3.12.10 quiet per-user) → pip -r requirements.txt → firewall rule "Netdoi super Save" for pythonw, Private+Domain, via UAC (`-NoFirewall` skips) → warns if network is Public → Startup .lnk → kill + start app, waits for port.
-- `uninstall.bat` → `uninstall.ps1`: stop app → remove Startup .lnk → remove firewall rule (UAC; `-NoFirewall`) → ask y/N: pip uninstall Pillow/pystray/segno/PyMuPDF, delete config/clips/qr/log/tmp (`-NoPrompt` = no to both). Never deletes share_dir, Python, app folder.
+- `setup.bat` → `scripts\setup.ps1` (moved to scripts\ 2026-12-12: Explorer hides extensions, user double-clicked setup.ps1 → Notepad; `$AppDir` = parent of scripts). ASCII only: PowerShell 5.1 reads BOM-less files as ANSI). Python 3.12 (py -3.12 / known paths, else winget, else python.org 3.12.10 quiet per-user) → pip -r requirements.txt → firewall rule "Netdoi super Save" for pythonw, Private+Domain, via UAC (`-NoFirewall` skips) → warns if network is Public → Startup .lnk → kill + start app, waits for port.
+- `uninstall.bat` → `scripts\uninstall.ps1`: stop app → remove Startup .lnk → remove firewall rule (UAC; `-NoFirewall`) → ask y/N: pip uninstall Pillow/pystray/segno/PyMuPDF, delete config/clips/qr/log/tmp (`-NoPrompt` = no to both). Never deletes share_dir, Python, app folder.
 - Tested on this PC with `-NoFirewall` (setup pass; uninstall -NoPrompt then setup again pass). Firewall/UAC step and fresh-PC Python install not tested yet.
+
+## Install on "This PC" (2026-12-12)
+- Ran setup.ps1 on this PC (user `This PC`, share `C:\Users\This PC\Desktop\Netdoi Share`). Found bug: fresh install with no config.json never started (`refresh_config()` returns on missing file → "cannot load config.json"). Fixed in `main()`: create config via `load_config()` first. This was why double-clicking setup.bat "didn't work" (it said finished but app never started). setup.ps1 now prints the log tail and fails if the port never opens. Tested double-click path (cmd /c setup.bat) with and without config.json: pass. uninstall.ps1: fixed `$local` list (one file → string, `+=` concatenated paths); tested `-NoFirewall` answering n/n, then setup.bat again: pass. Committed + pushed 2026-12-12.
+- Firewall rule present (Private+Domain, this pythonw). Network "Cisco_test" = Private. LAN IPs 192.168.200.26 / 192.168.114.125.
 
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).

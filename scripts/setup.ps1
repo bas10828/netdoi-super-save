@@ -6,7 +6,7 @@
 param([switch]$NoFirewall)  # -NoFirewall: skip the firewall step (no admin prompt)
 
 $ErrorActionPreference = 'Stop'
-$AppDir = $PSScriptRoot
+$AppDir = Split-Path $PSScriptRoot -Parent  # scripts\ is one level below the app folder
 $Script = Join-Path $AppDir 'netdoi_super_save.pyw'
 $PyVersion = '3.12.10'
 $PyUrl = "https://www.python.org/ftp/python/$PyVersion/python-$PyVersion-amd64.exe"
@@ -138,7 +138,12 @@ try {
     if ($listening) {
         Ok "running on port $port - look for the tray icon, then use 'QR code' to connect the phone"
     } else {
-        Warn "app did not start listening on port $port; see netdoi_super_save.log"
+        $logFile = Join-Path $AppDir 'netdoi_super_save.log'
+        if (Test-Path $logFile) {
+            Write-Host '    last lines of netdoi_super_save.log:'
+            Get-Content $logFile -Tail 8 | ForEach-Object { Write-Host "      $_" }
+        }
+        throw "app did not start listening on port $port"
     }
 
     Write-Host ''

@@ -1387,6 +1387,8 @@ def main():
     setup_logging()
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # capture at physical resolution
+        if not CONFIG_PATH.exists():
+            load_config()  # first run: create config.json with a new PIN and secret
         refresh_config()
         config = Handler.config
         if config is None:

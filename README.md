@@ -19,7 +19,7 @@ Double-click `setup.bat`. It:
 
 1. finds Python 3.12, or installs it (winget, else the python.org installer, per user, quiet)
 2. installs the packages from `requirements.txt`
-3. adds a Windows Firewall rule for private networks (asks for admin; skip with `setup.ps1 -NoFirewall`)
+3. adds a Windows Firewall rule for private networks (asks for admin; skip with `scripts\setup.ps1 -NoFirewall`)
 4. adds a shortcut to the Startup folder so it starts with Windows
 5. starts the app (restarts it if it is already running)
 

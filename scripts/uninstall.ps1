@@ -10,7 +10,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AppDir = $PSScriptRoot
+$AppDir = Split-Path $PSScriptRoot -Parent  # scripts\ is one level below the app folder
 $ShortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Netdoi super Save.lnk'
 $RuleName = 'Netdoi super Save'
 
@@ -97,11 +97,11 @@ try {
 
     # 5. Local settings and history in the app folder
     Step 'Settings and history (PIN, text messages, log)'
-    $local = @('config.json', 'clips.json', 'qr.png', 'netdoi_super_save.log') |
+    $local = @(@('config.json', 'clips.json', 'qr.png', 'netdoi_super_save.log') |
         ForEach-Object { Join-Path $AppDir $_ } |
-        Where-Object { Test-Path $_ }
-    $local += Get-ChildItem $AppDir -Filter 'netdoi_super_save.log.*' -File | ForEach-Object FullName
-    $local += Get-ChildItem $AppDir -Filter '*.tmp' -File | ForEach-Object FullName
+        Where-Object { Test-Path $_ })
+    $local += @(Get-ChildItem $AppDir -Filter 'netdoi_super_save.log.*' -File | ForEach-Object FullName)
+    $local += @(Get-ChildItem $AppDir -Filter '*.tmp' -File | ForEach-Object FullName)
     if (-not $local) {
         Ok 'nothing to remove'
     } elseif (Ask 'Delete config.json (PIN), text history and log?') {
