@@ -64,71 +64,92 @@ try:
     git(TMP, "clone", "-q", str(remote), str(dev))
     good_pyw = (APP / "netdoi_super_save.pyw").read_text(encoding="utf-8")
     app = SourceFileLoader("nss_app", str(APP / "netdoi_super_save.pyw")).load_module()
-    up = app.Updater(clone)
+    up = app.Updater(clone, dev=False)
 
-    # ---- nothing new
-    check("up to date -> no update", up.check() is False and up.status == "ล่าสุดแล้ว", up.status)
-    check("version is short sha", re.fullmatch(r"[0-9a-f]{7,}", up.version or "") is not None, up.version)
+    def release(tag, note, files=None):
+        if files:
+            push_change(f"Test: {tag}", files)
+        git(dev, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "tag", "-a", tag, "-m", note)
+        git(dev, "push", "-q", "origin", tag)
+        return git(dev, "rev-parse", tag + "^{commit}")
 
-    # ---- one new commit: check lists it, apply fast-forwards
-    head = push_change("Test: new idea", {"README.md": "updated\n", "netdoi_super_save.pyw": good_pyw})
-    check("new commit found", up.check() is True and up.behind == 1 and up.subjects == ["Test: new idea"],
-          (up.behind, up.subjects))
+    def head():
+        return git(clone, "rev-parse", "HEAD")
+
+    # ---- no release yet
+    check("no tags -> nothing to do", up.check() is False and up.status == "ยังไม่มีเวอร์ชันที่ปล่อย", up.status)
+
+    # ---- first release on the commit this clone already has
+    release("v1.0.0", "เวอร์ชันแรก")
+    check("same commit as release -> latest", up.check() is False and up.status == "ล่าสุดแล้ว", up.status)
+    check("version shows tag", up.version == "v1.0.0", up.version)
+
+    # ---- pushes to main without a tag reach nobody
+    push_change("Test: work in progress", {"README.md": "wip\n", "netdoi_super_save.pyw": good_pyw})
+    check("untagged push not offered", up.check() is False and up.status == "ล่าสุดแล้ว", up.status)
+
+    # ---- a release is offered with its note, then applied (detached on the tag)
+    target = release("v1.1.0", "เพิ่มปุ่มใหม่\nแก้ error ตอนเปิดลิงก์คนนอก")
+    check("new release offered", up.check() is True and up.latest == "v1.1.0", (up.latest, up.status))
+    check("release note shown", up.notes and up.notes[0][0] == "v1.1.0" and "เพิ่มปุ่มใหม่" in up.notes[0][1], up.notes)
+    check("button names the version", up.button_text() == "อัปเดตเป็น v1.1.0")
     up.apply()
-    check("fast-forwarded to GitHub", git(clone, "rev-parse", "HEAD") == head)
-    check("status after update", "อัปเดตแล้ว" in up.status, up.status)
+    check("moved to the release", head() == target and up.version == "v1.1.0", up.version)
     check("latest after update", up.check() is False and up.status == "ล่าสุดแล้ว")
 
-    # ---- dev machine: edited tracked file or local commit -> refuse
-    push_change("Test: second", {"README.md": "second\n"})
-    (clone / "README.md").write_text("local edit\n", encoding="utf-8")
-    check("edited tracked file -> no direct update", up.check() is False and "ถูกแก้" in up.status
-          and up.edited == ["README.md"] and up.ahead == 0, (up.status, up.edited))
-    up.stash_edits()
-    check("stash clears the edit", up.check() is True and up.edited == [])
-    check("edit kept in git stash", "auto-stash" in git(clone, "stash", "list"))
-    git(clone, "stash", "pop")
-    check("stash pop brings it back", (clone / "README.md").read_text(encoding="utf-8") == "local edit\n")
-    git(clone, "checkout", "--", "README.md")
-    (clone / "notes-local.txt").write_text("untracked is fine", encoding="utf-8")
-    check("untracked file does not block", up.check() is True)
-    (clone / "local.txt").write_text("x", encoding="utf-8")
-    git(clone, "add", "local.txt")
-    git(clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "local work")
-    check("local commit -> refuse", up.check() is False and "ยังไม่ push" in up.status and up.ahead == 1, up.status)
-    git(clone, "reset", "-q", "--hard", "HEAD~1")
+    # ---- two releases at once: both notes, newest first
+    release("v1.1.1", "แก้บั๊กเล็ก", {"README.md": "1.1.1\n"})
+    target = release("v1.2.0", "ของใหม่ 1.2", {"README.md": "1.2.0\n"})
     up.check()
-    up.apply()
-    check("untracked file kept after update", (clone / "notes-local.txt").exists())
+    check("notes for every newer release", [t for t, _ in up.notes] == ["v1.2.0", "v1.1.1"], up.notes)
 
-    # ---- broken new version -> roll back
-    before = git(clone, "rev-parse", "HEAD")
-    push_change("Test: broken", {"netdoi_super_save.pyw": good_pyw + "\ndef oops(:\n"})
-    check("broken version offered", up.check() is True)
+    # ---- edited program file: stashed silently, update goes ahead
+    (clone / "README.md").write_text("local edit\n", encoding="utf-8")
+    (clone / "notes-local.txt").write_text("untracked is fine", encoding="utf-8")
+    check("edited file still offered", up.check() is True and up.edited == ["README.md"], up.edited)
+    up.apply()
+    check("edited file -> updated anyway", head() == target)
+    check("edit kept in git stash", "auto-stash before v1.2.0" in git(clone, "stash", "list"))
+    check("untracked file kept", (clone / "notes-local.txt").exists())
+
+    # ---- broken release -> roll back
+    before = head()
+    release("v1.3.0", "พัง", {"netdoi_super_save.pyw": good_pyw + "\ndef oops(:\n"})
+    up.check()
     try:
         up.apply()
         raised = False
     except app.UpdateError:
         raised = True
-    check("syntax error -> rollback", raised and git(clone, "rev-parse", "HEAD") == before
-          and "ใช้ตัวเดิมต่อ" in up.status, up.status)
+    check("syntax error -> rollback", raised and head() == before and "ใช้ตัวเดิมต่อ" in up.status, up.status)
     check("rolled-back file is the old one", "def oops(" not in (clone / "netdoi_super_save.pyw").read_text(encoding="utf-8"))
 
     # ---- requirements: changed and installable -> pip runs; impossible -> roll back
     reqs = (APP / "requirements.txt").read_text(encoding="utf-8")
-    push_change("Test: fix + reqs", {"netdoi_super_save.pyw": good_pyw, "requirements.txt": reqs + "# touched\n"})
+    target = release("v1.3.1", "แก้", {"netdoi_super_save.pyw": good_pyw, "requirements.txt": reqs + "# touched\n"})
     up.check()
     up.apply(python_exe=sys.executable)
-    check("requirements change installs", git(clone, "rev-parse", "HEAD") == git(dev, "rev-parse", "HEAD"))
-    before = git(clone, "rev-parse", "HEAD")
-    push_change("Test: bad package", {"requirements.txt": reqs + "netdoi-no-such-package-xyz==9.9.9\n"})
+    check("requirements change installs", head() == target)
+    before = head()
+    release("v1.3.2", "package พัง", {"requirements.txt": reqs + "netdoi-no-such-package-xyz==9.9.9\n"})
     up.check()
     try:
         up.apply(python_exe=sys.executable)
         raised = False
     except app.UpdateError:
         raised = True
-    check("pip failure -> rollback", raised and git(clone, "rev-parse", "HEAD") == before)
+    check("pip failure -> rollback", raised and head() == before)
+
+    # ---- a machine ahead of the newest release is never moved back
+    release("v1.3.3", "ok", {"requirements.txt": reqs})
+    push_change("Test: newer than any release", {"README.md": "ahead\n"})
+    git(clone, "fetch", "-q", "origin")
+    git(clone, "checkout", "-q", "--force", "origin/main")
+    check("ahead of release -> not downgraded", up.check() is False and up.status == "ล่าสุดแล้ว", up.status)
+
+    # ---- the dev machine never updates
+    dev_up = app.Updater(clone, dev=True)
+    check("dev machine -> no update", dev_up.check() is False and "เครื่องพัฒนา" in dev_up.status, dev_up.status)
 
     # ---- not a git clone
     plain = TMP / "plain"

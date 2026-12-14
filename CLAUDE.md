@@ -88,16 +88,20 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Backup before round 3: `.bak_20261214b` (.pyw + web/).
 - Pushed to GitHub 2026-12-14 (up to `9b8aa1e`, user said "push เลย"). Still ask before each future push.
 
-## Self-update button (2026-12-14)
-- User runs the app on several PCs; ALL are `git clone`s of the GitHub repo (user confirmed). Update = git only, no zip path.
-- Tray: line "เวอร์ชัน <sha> · <status>" + "อัปเดตโปรแกรม (เช็คจาก GitHub)". Click → `Updater.check()` (git fetch origin main, behind/ahead/dirty, commit subjects) → MessageBoxW yes/no listing the new commit subjects (+ warns tunnel closes, uploads restart) → `apply()` = `git merge --ff-only origin/main`, `compile()` the new .pyw, pip install if requirements.txt changed (python.exe next to pythonw); any failure → `git reset --hard <old>` and menu says "อัปเดตไม่สำเร็จ ใช้ตัวเดิมต่อ". Then `restart_app()`: stop tunnel, close LAN server (frees port), start detached pythonw of the script, `tray.stop()`.
-- Refuses on a machine with local commits (this dev PC): "เครื่องนี้มีงาน N commit ที่ยังไม่ push" + box explains the dev PC never needs the button. Edited tracked files only (other PCs): box lists files + news, Yes = `git stash` (named "netdoi auto-stash before update ...", recoverable with `git stash pop`) then update (2026-12-14, user hit the refusal and said "ใช้ไม่ได้").
-- User asked how big apps do updates; suggested next: release tags (update only to tagged versions), config to %APPDATA% later. Not chosen yet. Untracked files are fine and kept. Background check 30 s after start then every 6 h (git fetch only, no GitHub API).
-- git found via PATH or `C:\Program Files\Git\cmd\git.exe`; all git runs hidden, errors to log + menu.
-- Every click on the update item ends in a box (2026-12-14, user: "กดไปแล้วไม่มีอะไรเกิดขึ้น"): latest / dev machine not updated / check failed / update failed (old version keeps running) / busy; after a successful update the new process (`--updated`) shows "อัปเดตเสร็จแล้ว ตอนนี้เป็นเวอร์ชัน ...".
-- Commit subjects are what the other PCs see in the dialog → write clear (ideally Thai-friendly) commit subjects.
-- Each other PC needs this version once by hand: `git pull` in the app folder, then setup.bat (restarts the app). Updates only change the app folder; setup.ps1 changes (firewall, shortcut, cloudflared) don't re-run.
-- `tests/e2e7.py` (temp bare "GitHub" + clones; ff, dev-machine refusals, syntax-error rollback, pip install + pip-failure rollback, no-.git message, real restart on port 8777): 18 pass. Backup `.bak_20261214c`.
+## Self-update = release channel (2026-12-14, user asked for "how world-class apps do it")
+- User runs the app on several PCs; ALL are `git clone`s of the GitHub repo. This PC = dev machine: `config.json` `"dev_machine": true` (untracked) → tray "เครื่องพัฒนา (ไม่ใช้ปุ่มอัปเดต)", button explains.
+- **Releases are annotated git tags `vX.Y.Z`; the tag message = Thai release note shown to the user.** Pushing main alone reaches NO other PC.
+- **Release workflow (ask the user before each push and each release):**
+  1. commit + test on this PC
+  2. `git tag -a vX.Y.Z -m "<Thai notes, one change per line>"` (semver: patch = fix, minor = new feature)
+  3. `git push origin main vX.Y.Z`
+  4. other PCs: tray button "อัปเดตเป็น vX.Y.Z" (or wait for the 6-hourly check)
+- Updater (`Updater` class): `git fetch --tags --force` → newest `v*` tag (`--sort=-v:refname`) → up to date if that tag is an ancestor of HEAD (never downgrades a machine that is ahead) → yes/no box with notes of every newer tag → stash edited tracked files silently ("netdoi auto-stash before vX", `git stash pop` recovers) → `git checkout --force --detach <tag>` → `compile()` + pip if requirements.txt changed → on failure checkout the old SHA and say "ใช้ตัวเดิมต่อ" → `restart_app(updated=True)` (stop tunnel, close LAN server, detached pythonw `--updated`, tray.stop; new process shows "อัปเดตเสร็จแล้ว ตอนนี้เป็นเวอร์ชัน ...").
+- Every click ends in a box (latest / dev / no release / error / busy). Menu item reads "อัปเดตเป็น vX" when one exists. Version line uses `git describe --tags --always`.
+- Other PCs end up on a detached HEAD: a manual `git pull` there fails ("not on a branch") — use the button, or `git checkout main` first.
+- First-time bootstrap per other PC (old updater can't do tags): `git stash`, `git pull`, double-click setup.bat.
+- Skipped on purpose (single user, git clones): .exe installer, code signing, staged rollout, moving config/clips to %APPDATA% (gitignored, never touched by updates).
+- `tests/e2e7.py` (temp bare "GitHub" + clones: no release, untagged push not offered, notes for each newer tag, detached move, silent stash, syntax/pip rollback, ahead not downgraded, dev flag, no .git, real restart on 8777): 23 pass. Backups `.bak_20261214c` (before updater), `.bak_20261214e` (before tags).
 
 ## Tunnel errors (2026-12-14)
 - User: on another PC "open to outside" did not work, and asked for visible errors. Unknown cause there (not seen). Seen here twice: cloudflared exits at start with `failed to parse quick Tunnel ID: invalid UUID length: 0` (Cloudflare side, transient).

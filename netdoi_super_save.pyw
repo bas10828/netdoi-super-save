@@ -1885,33 +1885,44 @@ class UpdateError(Exception):
 
 
 class Updater:
-    """Check GitHub for a newer version and fast-forward this git clone to it.
+    """Release-channel updates for a git clone of the GitHub repo.
 
-    Refuses when the clone has local commits or edited tracked files (a dev machine), and
-    rolls back when the new version does not compile or its packages do not install.
+    Releases are annotated tags v<major>.<minor>.<patch> whose message is the release note.
+    Pushing main alone reaches no machine. A machine moves to the newest tag (detached
+    checkout); edits to tracked files are stashed, never lost. The dev machine
+    (config.json "dev_machine": true) is never updated. A new version that does not
+    compile or whose packages do not install is rolled back.
     """
 
-    def __init__(self, app_dir):
+    def __init__(self, app_dir, dev=None):
         self.app_dir = Path(app_dir)
+        self.dev = dev  # None: read "dev_machine" from config.json
         self.lock = threading.Lock()
         self.version = ""
-        self.behind = 0
-        self.ahead = 0
+        self.latest = None  # newest release tag when it is newer than this machine
+        self.notes = []  # (tag, release note) for every release newer than this machine
         self.edited = []  # tracked files changed on this machine
-        self.subjects = []
         self.status = ""  # menu text after the version
 
-    def git(self, *args, timeout=120):
+    def is_dev(self):
+        if self.dev is not None:
+            return self.dev
+        return bool(Handler.config and Handler.config.get("dev_machine"))
+
+    def run_git(self, *args, timeout=120):
         exe = shutil.which("git") or next((str(p) for p in GIT_PATHS if p.is_file()), None)
         if not exe:
             raise UpdateError("ไม่พบ git ในเครื่องนี้")
         if not (self.app_dir / ".git").exists():
             raise UpdateError("โฟลเดอร์โปรแกรมไม่ใช่ git clone")
         try:
-            done = subprocess.run([exe, *args], cwd=self.app_dir, capture_output=True, timeout=timeout,
+            return subprocess.run([exe, *args], cwd=self.app_dir, capture_output=True, timeout=timeout,
                                   creationflags=subprocess.CREATE_NO_WINDOW)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise UpdateError(f"git {args[0]}: {e}") from e
+
+    def git(self, *args, timeout=120):
+        done = self.run_git(*args, timeout=timeout)
         out = done.stdout.decode("utf-8", "replace").strip()
         if done.returncode:
             err = done.stderr.decode("utf-8", "replace").strip()
@@ -1919,59 +1930,65 @@ class Updater:
             raise UpdateError(f"git {args[0]}: {err.splitlines()[-1] if err else done.returncode}")
         return out
 
+    def describe(self):
+        return self.git("describe", "--tags", "--always", timeout=15)
+
     def check(self):
-        """Fetch and work out what is new. Returns True when an update can be applied."""
+        """Fetch releases and work out what is new. Returns True when an update can be applied."""
         with self.lock:
+            self.latest, self.notes = None, []
             self.status = "กำลังเช็คเวอร์ชันใหม่..."
             update_tray()
             try:
-                self.version = self.git("rev-parse", "--short", "HEAD")
-                self.git("fetch", "--quiet", UPDATE_REMOTE, UPDATE_BRANCH)
-                upstream = f"{UPDATE_REMOTE}/{UPDATE_BRANCH}"
-                self.behind = int(self.git("rev-list", "--count", f"HEAD..{upstream}"))
-                ahead = self.ahead = int(self.git("rev-list", "--count", f"{upstream}..HEAD"))
+                if self.is_dev():
+                    self.version = self.describe()
+                    self.status = "เครื่องพัฒนา (ไม่ใช้ปุ่มอัปเดต)"
+                    return False
+                self.git("fetch", "--quiet", "--tags", "--force", UPDATE_REMOTE)
+                self.version = self.describe()  # after the fetch, so a new tag on HEAD shows
+                tags = self.git("tag", "-l", "v*", "--sort=-v:refname").split()
+                if not tags:
+                    self.status = "ยังไม่มีเวอร์ชันที่ปล่อย"
+                    return False
+                newest = tags[0]
+                # Never move a machine that already has this release (or something newer).
+                if self.run_git("merge-base", "--is-ancestor", newest, "HEAD").returncode == 0:
+                    self.status = "ล่าสุดแล้ว"
+                    return False
+                newer = set(self.git("tag", "-l", "v*", "--no-merged", "HEAD").split())
+                self.notes = [(tag, self.git("tag", "-l", tag, "--format=%(contents)").strip())
+                              for tag in tags if tag in newer]
                 dirty = self.git("status", "--porcelain", "--untracked-files=no")
                 # "XY path" lines; the output is stripped, so the first line may have lost a space.
                 self.edited = [line.strip().split(" ", 1)[-1].strip() for line in dirty.splitlines() if line.strip()]
-                self.subjects = self.git("log", "--format=%s", f"HEAD..{upstream}").splitlines()
-            except (UpdateError, ValueError) as e:
+                self.latest = newest
+                self.status = f"มีเวอร์ชันใหม่ {newest}"
+                return True
+            except UpdateError as e:
                 self.status = f"เช็คเวอร์ชันไม่ได้: {e}"
                 return False
             finally:
                 update_tray()
-            if ahead:
-                # The dev PC has its own commits: never move it under the developer.
-                self.status = f"เครื่องนี้มีงาน {ahead} commit ที่ยังไม่ push (ไม่อัปเดตให้)"
-            elif dirty and self.behind:
-                self.status = f"มีไฟล์ถูกแก้ในเครื่องนี้ {len(self.edited)} ไฟล์ (กดอัปเดตเพื่อเลือก)"
-            elif self.behind:
-                self.status = f"มีเวอร์ชันใหม่ {self.behind} รายการ"
-            else:
-                self.status = "ล่าสุดแล้ว"
-            update_tray()
-            return bool(self.behind) and not ahead and not dirty
-
-    def stash_edits(self):
-        """Put this machine's edits to tracked files aside (git stash) so an update can go ahead.
-
-        Nothing is lost: `git stash list` / `git stash pop` brings them back.
-        """
-        with self.lock:
-            self.git("-c", "user.name=Netdoi super Save", "-c", "user.email=netdoi@localhost",
-                     "stash", "push", "-m", "netdoi auto-stash before update " + time.strftime("%Y-%m-%d %H:%M"))
-            log.info("stashed local edits: %s", ", ".join(self.edited))
-            self.edited = []
 
     def apply(self, python_exe=None):
-        """Fast-forward to the fetched version; undo it if the result would not start."""
+        """Move to the newest release; undo it if the result would not start."""
         with self.lock:
-            self.status = "กำลังอัปเดต..."
+            target = self.latest
+            self.status = f"กำลังอัปเดตเป็น {target}..."
             update_tray()
             requirements = self.app_dir / "requirements.txt"
             try:
+                if not target:
+                    raise UpdateError("ไม่มีเวอร์ชันใหม่")
                 old = self.git("rev-parse", "HEAD")
                 old_requirements = requirements.read_bytes() if requirements.exists() else b""
-                self.git("merge", "--ff-only", "--quiet", f"{UPDATE_REMOTE}/{UPDATE_BRANCH}")
+                if self.edited:
+                    # The program owns its tracked files; keep this machine's edits aside, recoverable.
+                    self.git("-c", "user.name=Netdoi super Save", "-c", "user.email=netdoi@localhost",
+                             "stash", "push", "-m", "netdoi auto-stash before " + target)
+                    log.info("stashed local edits before update: %s", ", ".join(self.edited))
+                    self.edited = []
+                self.git("checkout", "--quiet", "--force", "--detach", target)
             except (UpdateError, OSError) as e:
                 self.status = f"อัปเดตไม่สำเร็จ: {e}"
                 update_tray()
@@ -1982,13 +1999,13 @@ class Updater:
                 if requirements.exists() and requirements.read_bytes() != old_requirements:
                     self.install_requirements(python_exe)
             except Exception as e:
-                log.exception("update failed, rolling back to %s", old[:7])
-                self.git("reset", "--hard", "--quiet", old)
+                log.exception("update to %s failed, rolling back to %s", target, old[:7])
+                self.git("checkout", "--quiet", "--force", "--detach", old)
                 self.status = f"อัปเดตไม่สำเร็จ ใช้ตัวเดิมต่อ ({type(e).__name__})"
                 update_tray()
                 raise UpdateError(self.status) from e
-            self.version = self.git("rev-parse", "--short", "HEAD")
-            self.behind, self.subjects = 0, []
+            self.version = self.describe()
+            self.latest, self.notes = None, []
             self.status = "อัปเดตแล้ว กำลังเริ่มใหม่..."
             log.info("updated %s -> %s", old[:7], self.version)
             update_tray()
@@ -2004,6 +2021,9 @@ class Updater:
 
     def menu_text(self):
         return f"เวอร์ชัน {self.version or '?'}" + (f" · {self.status}" if self.status else "")
+
+    def button_text(self):
+        return f"อัปเดตเป็น {self.latest}" if self.latest else "อัปเดตโปรแกรม (เช็คจาก GitHub)"
 
 
 updater = Updater(APP_DIR)
@@ -2119,45 +2139,25 @@ def main():
             show_info("กำลังเช็คหรืออัปเดตอยู่ รอสักครู่", title)
             return
         if not updater.check():
-            if updater.status == "ล่าสุดแล้ว":
+            if updater.is_dev():
+                show_info(f"เครื่องนี้เป็นเครื่องพัฒนา ({updater.version}) ไม่ใช้ปุ่มอัปเดต\n\n"
+                          "เวอร์ชันใหม่ปล่อยจากเครื่องนี้ (git tag) แล้วเครื่องอื่นกดอัปเดต", title)
+            elif updater.status == "ล่าสุดแล้ว":
                 show_info(f"เป็นเวอร์ชันล่าสุดแล้ว ({updater.version})\nไม่ต้องอัปเดต", title)
-            elif updater.ahead:
-                show_info(f"เครื่องนี้มีงาน {updater.ahead} commit ที่ยังไม่ push ขึ้น GitHub ({updater.version})\n"
-                          "ไม่อัปเดตให้ กันงานในเครื่องนี้หาย\n\n"
-                          "ถ้าเป็นเครื่องที่ใช้แก้โค้ด: push ขึ้น GitHub ก่อน แล้วเครื่องนี้จะเป็นตัวล่าสุดเอง\n"
-                          "(เครื่องที่ใช้แก้โค้ดไม่ต้องกดปุ่มนี้)", title)
-            elif updater.edited and updater.behind:
-                files = "\n".join("• " + name for name in updater.edited[:8])
-                news = "\n".join("• " + line for line in updater.subjects[:8])
-                text = (f"มีเวอร์ชันใหม่ {updater.behind} รายการ:\n{news}\n\n"
-                        f"แต่ไฟล์ของโปรแกรมในเครื่องนี้ถูกแก้ไว้ {len(updater.edited)} ไฟล์:\n{files}\n\n"
-                        "เก็บไฟล์ที่แก้ไว้เป็นสำรอง (git stash กู้คืนได้) แล้วอัปเดตเลยไหม?\n"
-                        "โปรแกรมจะเริ่มใหม่เอง ลิงก์คนนอกจะปิด ไฟล์ที่กำลังส่งต้องส่งใหม่")
-                if not ask_yes_no(text, title):
-                    return
-                try:
-                    updater.stash_edits()
-                    if not updater.check():
-                        show_error(f"{updater.status}\n\nโปรแกรมยังใช้ตัวเดิมได้ตามปกติ", title)
-                        return
-                    updater.apply()
-                except UpdateError as e:
-                    show_error(f"อัปเดตไม่สำเร็จ: {e}\n\nโปรแกรมยังใช้ตัวเดิมได้ตามปกติ\n(ดูรายละเอียดได้ใน tray > ดู log)", title)
-                    return
-                restart_app(updated=True)
-                return
+            elif updater.status == "ยังไม่มีเวอร์ชันที่ปล่อย":
+                show_info("ยังไม่มีเวอร์ชันที่ปล่อยบน GitHub\nไม่ต้องอัปเดต", title)
             else:
                 show_error(f"{updater.status}\n\nเช็คว่าคอมต่อเน็ตอยู่ แล้วกดใหม่\n"
                            "(ดูรายละเอียดได้ใน tray > ดู log)", title)
             return
-        news = "\n".join("• " + line for line in updater.subjects[:10])
-        if len(updater.subjects) > 10:
-            news += f"\n• ... อีก {len(updater.subjects) - 10} รายการ"
-        text = (f"มีเวอร์ชันใหม่ {updater.behind} รายการ:\n\n{news}\n\n"
-                "อัปเดตแล้วโปรแกรมจะเริ่มใหม่เอง\n"
+        notes = []
+        for tag, note in updater.notes[:5]:
+            notes.append(f"{tag}\n" + "\n".join("   " + line for line in note.splitlines()[:8]))
+        text = (f"มีเวอร์ชันใหม่ {updater.latest} (ตอนนี้ {updater.version})\n\n" + "\n\n".join(notes) +
+                "\n\nอัปเดตแล้วโปรแกรมจะเริ่มใหม่เอง\n"
                 "- ลิงก์คนนอก (ถ้าเปิดอยู่) จะปิด ต้องเปิดใหม่\n"
                 "- ไฟล์ที่กำลังส่งอยู่ต้องส่งใหม่\n\nอัปเดตเลยไหม?")
-        if not ask_yes_no(text, "อัปเดต Netdoi super Save"):
+        if not ask_yes_no(text, title):
             return
         try:
             updater.apply()
@@ -2266,14 +2266,14 @@ def main():
         pystray.MenuItem("ดู/แก้ตั้งค่า (config.json)", lambda: open_config()),
         pystray.MenuItem("ดู log (หาสาเหตุ error)", lambda: subprocess.Popen(["notepad.exe", str(LOG_PATH)])),
         pystray.MenuItem(lambda _: updater.menu_text(), None, enabled=False),
-        pystray.MenuItem("อัปเดตโปรแกรม (เช็คจาก GitHub)",
+        pystray.MenuItem(lambda _: updater.button_text(),
                          lambda: threading.Thread(target=update_now, daemon=True).start()),
         pystray.MenuItem("ปิดโปรแกรม", stop),
     )
     tray_images["on"] = tray_image()
     tray_images["paused"] = paused_image(tray_images["on"])
     try:
-        updater.version = updater.git("rev-parse", "--short", "HEAD", timeout=15)
+        updater.version = updater.describe()
     except UpdateError:
         pass
     threading.Thread(target=check_updates_forever, daemon=True).start()
