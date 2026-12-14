@@ -1628,6 +1628,13 @@ def main():
             except Exception:
                 log.exception("cannot show tunnel QR code")
 
+    def tunnel_qr():
+        # One button for the user: starts the tunnel if needed; the QR opens once the URL is known.
+        if tunnel.url:
+            open_tunnel_qr()
+        elif not tunnel.running:
+            threading.Thread(target=tunnel.start, args=(open_tunnel_qr,), daemon=True).start()
+
     def toggle_tunnel():
         if tunnel.running:
             tunnel.stop()
@@ -1681,7 +1688,7 @@ def main():
         pystray.MenuItem("เปิดให้คนนอกเข้า (Cloudflare ชั่วคราว)", lambda: toggle_tunnel(),
                          checked=lambda _: tunnel.running),
         pystray.MenuItem(lambda _: tunnel.menu_text(), None, enabled=False),
-        pystray.MenuItem("QR ลิงก์คนนอก + PIN", lambda: open_tunnel_qr(), visible=lambda _: bool(tunnel.url)),
+        pystray.MenuItem("แสดง QR ให้คนข้างนอกเข้า (+ PIN)", lambda: tunnel_qr()),
         pystray.MenuItem("copy ลิงก์คนนอก + PIN", lambda: copy_tunnel(), visible=lambda _: bool(tunnel.url)),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("ดู/แก้ตั้งค่า (config.json)", lambda: open_config()),
