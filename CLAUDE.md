@@ -137,6 +137,12 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Ideas not chosen yet: video thumbnails (ffmpeg), HEIC preview, auto-clean old share files. User still has the old 6-digit phone PIN (tray button makes an 8-digit one).
 - Backups `*.bak_20261214*` + `web.bak_20261214*` can be deleted once v1.0.0 has run fine for a while (gitignored).
 
+## Fixes from Dell's first test report (2026-12-14, for v1.0.1)
+- New tunnel link failed for ~73 s on Dell. Cause: trycloudflare.com negative TTL = 60 s; a lookup in the 2–9 s before the name exists makes Windows/router/ISP cache "not found". Measured here: Cloudflare NS answer after 2.2–8.8 s. Fix: after cloudflared prints the URL the status stays "starting" (menu "ได้ลิงก์แล้ว รอให้ใช้ได้จริง") until `wait_for_dns()` gets an answer by raw UDP straight from kevin/marjory.ns.cloudflare.com (no cache touched); max `TUNNEL_DNS_SECONDS` 30, 5 s fixed wait if port 53 is blocked. Only then QR / copy link (`tunnel.link` is None until "on").
+- cloudflared outliving the app: every cloudflared goes into a Windows job object with KILL_ON_JOB_CLOSE (`KillOnCloseJob`), so killing/crashing pythonw kills it too. e2e8 kills a child app hard and checks; negative control (job off) left it running.
+- e2e7 failed on any clone with tags: fixture now deletes tags in its temp bare remote. e2e5/e2e6 live register `tunnel.stop` with atexit.
+- Tests 2026-12-14: e2e5 --live 39, e2e6 --live 33, e2e7 25, e2e8 24 pass. Backup `.bak_20261214f`.
+
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).
 - Video thumbnails: none (no ffmpeg). HEIC: no preview.

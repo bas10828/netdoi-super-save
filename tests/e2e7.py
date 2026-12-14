@@ -60,6 +60,9 @@ def listening_pid(port):
 remote, clone, dev = TMP / "remote.git", TMP / "app", TMP / "dev"
 try:
     git(TMP, "clone", "-q", "--bare", "-b", "main", str(APP), str(remote))
+    # The real repo has release tags; the test starts from "no release yet".
+    for tag in git(remote, "tag", "-l").split():
+        git(remote, "tag", "-d", tag)
     git(TMP, "clone", "-q", str(remote), str(clone))
     git(TMP, "clone", "-q", str(remote), str(dev))
     good_pyw = (APP / "netdoi_super_save.pyw").read_text(encoding="utf-8")

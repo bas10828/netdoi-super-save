@@ -23,6 +23,7 @@ import secrets
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -97,6 +98,9 @@ GIT_PATHS = [
 ]
 TUNNEL_ATTEMPTS = 3  # Cloudflare sometimes refuses a new quick tunnel for a moment; try again
 TUNNEL_START_SECONDS = 45  # no URL by then: give up and say why
+TUNNEL_DNS_SECONDS = 30  # wait at most this long for the new URL's DNS before showing the link
+TUNNEL_DNS_BLIND_SECONDS = 5  # fixed wait when Cloudflare's nameservers cannot be asked
+TUNNEL_DNS_SERVERS = ("kevin.ns.cloudflare.com", "marjory.ns.cloudflare.com")  # trycloudflare.com NS
 TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 KIND_EXTENSIONS = {
@@ -1627,6 +1631,107 @@ def find_cloudflared():
     return None
 
 
+def dns_answers(server_ip, host):
+    """One raw DNS A query over UDP. True = has an address, False = not (yet), None = no reply.
+
+    Asking Cloudflare's own nameservers directly leaves no "not found" answer in any cache
+    (Windows, router, ISP), which a lookup through the normal resolver would.
+    """
+    tid = secrets.randbits(16)
+    packet = struct.pack(">HHHHHH", tid, 0x0000, 1, 0, 0, 0)  # no recursion wanted
+    packet += b"".join(bytes([len(p)]) + p.encode("ascii") for p in host.split(".")) + b"\0"
+    packet += struct.pack(">HH", 1, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(2)
+        try:
+            sock.sendto(packet, (server_ip, 53))
+            data = sock.recv(1500)
+        except OSError:
+            return None
+    if len(data) < 12 or struct.unpack(">H", data[:2])[0] != tid:
+        return None
+    rcode = data[3] & 15
+    if rcode not in (0, 3):  # refused / server failure: this server will not tell us
+        return None
+    return rcode == 0 and struct.unpack(">H", data[6:8])[0] > 0
+
+
+def wait_for_dns(host, seconds):
+    """Wait until a new trycloudflare.com host resolves at Cloudflare's nameservers.
+
+    A phone that looks the name up a moment too early gets "not found" and keeps that
+    answer for 60 s (the zone's negative TTL), so the link is shown only once it works.
+    Returns True when ready, False when it gave up (the link is shown anyway).
+    """
+    deadline = time.monotonic() + seconds
+    servers = []
+    for name in TUNNEL_DNS_SERVERS:
+        try:
+            servers.append(socket.gethostbyname(name))
+        except OSError:
+            pass
+    replies = 0
+    while time.monotonic() < deadline:
+        for ip in servers:
+            answer = dns_answers(ip, host)
+            if answer:
+                return True
+            replies += answer is not None
+        if not replies and time.monotonic() > deadline - seconds + TUNNEL_DNS_BLIND_SECONDS:
+            # Port 53 blocked or nobody answers: a short fixed wait is all we can do.
+            log.info("cannot ask Cloudflare DNS directly, waited %s s", TUNNEL_DNS_BLIND_SECONDS)
+            return False
+        time.sleep(1)
+    return False
+
+
+class KillOnCloseJob:
+    """Windows job object: processes put in it die when this app's process ends, even
+    when pythonw is killed or crashes, so cloudflared never outlives the app."""
+
+    def __init__(self):
+        self.handle = None
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+            k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                    wintypes.DWORD)
+            k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+            self.k32 = k32
+
+            class Basic(ctypes.Structure):
+                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                            ("SchedulingClass", wintypes.DWORD)]
+
+            class Extended(ctypes.Structure):
+                _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
+                            ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                            ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+            handle = k32.CreateJobObjectW(None, None)
+            if not handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+            info = Extended()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k32.SetInformationJobObject(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            self.handle = handle  # kept open for the whole life of the app, never closed
+        except Exception:
+            log.warning("no job object: cloudflared may outlive a crash", exc_info=True)
+
+    def add(self, proc):
+        if not self.handle:
+            return False
+        if not self.k32.AssignProcessToJobObject(self.handle, int(proc._handle)):
+            log.warning("cannot put pid %s in the job: %s", proc.pid, ctypes.WinError(ctypes.get_last_error()))
+            return False
+        return True
+
+
 def show_error(text, title="Netdoi super Save", icon=0x30):
     """Message box on the PC, in its own thread so the caller never waits for the click."""
     MB_TOPMOST, MB_SETFOREGROUND = 0x40000, 0x10000
@@ -1712,7 +1817,7 @@ class Tunnel:
     @property
     def link(self):
         """One-tap link for chat apps: logs the guest in without typing the PIN."""
-        return f"{self.url}/k/{self.pin}" if self.url and self.pin else None
+        return f"{self.url}/k/{self.pin}" if self.status == "on" and self.url and self.pin else None
 
     @property
     def running(self):
@@ -1762,6 +1867,7 @@ class Tunnel:
                 [self.exe, "tunnel", "--url", f"http://127.0.0.1:{self.port}", "--no-autoupdate"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 creationflags=subprocess.CREATE_NO_WINDOW)
+            cloudflared_job.add(self.proc)
         except OSError as e:
             log.exception("cannot run cloudflared")
             self.proc = None
@@ -1783,26 +1889,22 @@ class Tunnel:
                 last_error = re.sub(r"^\S+Z\s+ERR\s+", "", line)[:300]
             match = TUNNEL_URL_RE.search(line)
             if match and self.proc is proc and not self.url:
-                self.url = match.group(0)
-                self.status = "on"
-                log.info("tunnel up: %s", self.url)
+                self.url = match.group(0)  # status stays "starting" until its DNS answers
+                log.info("tunnel URL: %s (waiting for DNS)", self.url)
                 update_tray()
-                if on_url:
-                    try:
-                        on_url()
-                    except Exception:
-                        log.exception("tunnel callback failed")
+                threading.Thread(target=self._wait_ready, args=(proc, self.url, on_url), daemon=True).start()
         code = proc.wait()
         retry = False
         with self.lock:
             if self.proc is proc:  # died by itself, not stopped from the tray
                 log.warning("cloudflared exited (code %s)", code)
-                if not self.url and self.attempt < TUNNEL_ATTEMPTS:
+                if self.status != "on" and self.attempt < TUNNEL_ATTEMPTS:
                     retry = True
+                    self.url = None
                 else:
                     self.proc = None
                     self._close_server()
-                    if self.url:  # dropped later: menu line only, nobody just clicked
+                    if self.status == "on":  # dropped later: menu line only, nobody just clicked
                         self._fail("tunnel หลุด กดเปิดใหม่", detail=last_error or f"exit code {code}")
                     else:
                         self._fail("เปิด tunnel ไม่ได้", "exit", last_error or f"exit code {code}")
@@ -1815,6 +1917,23 @@ class Tunnel:
                     log.info("retrying cloudflared (attempt %s)", self.attempt)
                     self._launch(on_url)
         update_tray()
+
+    def _wait_ready(self, proc, url, on_url):
+        started = time.monotonic()
+        ready = wait_for_dns(urlsplit(url).hostname, TUNNEL_DNS_SECONDS)
+        with self.lock:
+            if self.proc is not proc or self.url != url:
+                return  # stopped or dropped meanwhile
+            self.status = "on"
+            self.touch()
+        log.info("tunnel up: %s (DNS %s after %.1f s)", url, "ready" if ready else "not confirmed",
+                 time.monotonic() - started)
+        update_tray()
+        if on_url:
+            try:
+                on_url()
+            except Exception:
+                log.exception("tunnel callback failed")
 
     def _start_timeout(self, proc):
         time.sleep(TUNNEL_START_SECONDS)
@@ -1866,8 +1985,10 @@ class Tunnel:
             show_error(text + "\n\n(ดูทั้งหมดได้ใน tray > ดู log)", "เปิดให้คนนอกเข้าไม่ได้")
 
     def menu_text(self):
+        if self.status == "starting" and self.url:
+            return "คนนอก: ได้ลิงก์แล้ว รอให้ใช้ได้จริง (ไม่กี่วินาที)..."
         if self.status == "starting":
-            return "คนนอก: กำลังเปิด tunnel..." + (f" (ลองครั้งที่ {self.attempt})" if self.attempt > 1 else "")
+            return "คนนอก: กำลังเปิด tunnel..." +(f" (ลองครั้งที่ {self.attempt})" if self.attempt > 1 else "")
         if self.status == "on":
             parts = ["คนนอก: เปิดอยู่"]
             if self.received:
@@ -1880,6 +2001,7 @@ class Tunnel:
 
 
 tunnel = Tunnel()
+cloudflared_job = KillOnCloseJob()
 
 
 class UpdateError(Exception):
@@ -2192,7 +2314,7 @@ def main():
         log.info("new phone PIN from tray")  # shown in the tray menu
 
     def open_tunnel_qr():
-        if tunnel.url:
+        if tunnel.link:
             try:
                 show_qr(tunnel.link, f"PIN {tunnel.pin}")
             except Exception:
@@ -2200,7 +2322,7 @@ def main():
 
     def tunnel_qr():
         # One button for the user: starts the tunnel if needed; the QR opens once the URL is known.
-        if tunnel.url:
+        if tunnel.link:
             open_tunnel_qr()
         elif not tunnel.running:
             threading.Thread(target=tunnel.start, args=(open_tunnel_qr,), daemon=True).start()

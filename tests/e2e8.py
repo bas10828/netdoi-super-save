@@ -32,6 +32,13 @@ def wait_status(want, seconds):
 app.show_error = lambda text, title="": shown.append(text)
 app.refresh_config()
 app.Handler.config = dict(app.Handler.config, tunnel_port=8798)
+app.TUNNEL_DNS_SECONDS = 2  # the fake URLs below never resolve
+
+# ---- DNS check asks Cloudflare's nameservers directly
+t0 = time.monotonic()
+check("dns: unknown host -> gives up at the limit", app.wait_for_dns("nss-no-such-host-e2e8.trycloudflare.com", 3) is False
+      and 2.5 < time.monotonic() - t0 < 12, round(time.monotonic() - t0, 1))
+check("dns: existing name answers", app.wait_for_dns("trycloudflare.com", 5) is True)
 
 # ---- cloudflared missing
 real_find = app.find_cloudflared
@@ -63,8 +70,16 @@ flaky_bat.write_text(f'@if not exist "{flag}" (echo x> "{flag}" & echo 2026-12-1
                      "@echo https://fake-ok-test.trycloudflare.com 1>&2\r\n@ping -n 20 127.0.0.1 >nul\r\n", encoding="ascii")
 app.find_cloudflared = lambda: str(flaky_bat)
 shown.clear()
+app.TUNNEL_DNS_SECONDS = 4
 app.tunnel.start()
+deadline = time.time() + 15
+while time.time() < deadline and not app.tunnel.url:
+    time.sleep(0.1)
+check("url known but DNS not ready -> no link yet", app.tunnel.url and app.tunnel.status == "starting"
+      and app.tunnel.link is None and "รอ" in app.tunnel.menu_text(), app.tunnel.menu_text())
 check("flaky -> retried and up", wait_status("on", 20) and app.tunnel.attempt == 2, (app.tunnel.status, app.tunnel.attempt))
+check("link once up", bool(app.tunnel.link))
+app.TUNNEL_DNS_SECONDS = 2
 check("flaky -> no box", not shown, shown)
 app.tunnel.stop()
 
@@ -82,13 +97,43 @@ check("hang -> box explains blocked network", shown and "45 วินาที" 
 check("hang -> only one box", len(shown) == 1, len(shown))
 check("hang -> cleaned up", app.tunnel.server is None and app.tunnel.proc is None)
 
+# ---- app process killed hard while the tunnel runs: cloudflared must not stay behind
+child_py = TMP / "child.py"
+child_py.write_text(
+    "import sys, time\nfrom importlib.machinery import SourceFileLoader\n"
+    f"app = SourceFileLoader('nss_child', {str(APP / 'netdoi_super_save.pyw')!r}).load_module()\n"
+    "app.refresh_config()\napp.Handler.config = dict(app.Handler.config, tunnel_port=8797)\n"
+    f"app.find_cloudflared = lambda: {str(hang_bat)!r}\napp.TUNNEL_START_SECONDS = 120\n"
+    "app.tunnel.start()\nprint(app.tunnel.proc.pid, flush=True)\ntime.sleep(120)\n", encoding="utf-8")
+hang_bat.write_text("@ping -n 120 127.0.0.1 >nul\r\n", encoding="ascii")
+import subprocess
+child = subprocess.Popen([sys.executable, str(child_py)], stdout=subprocess.PIPE, text=True)
+fake_pid = int(child.stdout.readline())
+
+
+def alive(pid):
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+    return str(pid) in out
+
+
+check("child's fake cloudflared runs", alive(fake_pid))
+child.kill()  # TerminateProcess: no cleanup code runs in the child
+child.wait()
+deadline = time.time() + 5
+while time.time() < deadline and alive(fake_pid):
+    time.sleep(0.2)
+check("killed app -> its cloudflared is gone too", not alive(fake_pid), fake_pid)
+if alive(fake_pid):
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(fake_pid)], capture_output=True)
+
 # ---- after an error the next start works (real cloudflared if installed)
 app.find_cloudflared = real_find
 if real_find():
     shown.clear()
     app.TUNNEL_START_SECONDS = 45
+    app.TUNNEL_DNS_SECONDS = 30
     app.tunnel.start()
-    check("start after error works", wait_status("on", 60), app.tunnel.error)
+    check("start after error works", wait_status("on", 90), app.tunnel.error)
     app.tunnel.stop()
     check("no box on success", not shown, shown)
 

@@ -160,7 +160,9 @@ finally:
 if "--live" in sys.argv:
     app.Handler.config = dict(app.Handler.config, tunnel_port=8799)
     app.tunnel.start()
-    deadline = time.time() + 60
+    import atexit
+    atexit.register(app.tunnel.stop)  # a crash below must not leave cloudflared running
+    deadline = time.time() + 90  # URL, then the app waits for its DNS before calling it up
     while time.time() < deadline and app.tunnel.status == "starting":
         time.sleep(0.5)
     check("live tunnel up", app.tunnel.status == "on", app.tunnel.error)
@@ -172,7 +174,7 @@ if "--live" in sys.argv:
             return None
 
     cookie = ""
-    for _ in range(20):  # DNS for a new quick tunnel takes a few seconds
+    for _ in range(30):  # should work at once now; retries only cover a slow resolver
         try:
             urllib.request.build_opener(NoRedirect).open(app.tunnel.link, timeout=15)
         except urllib.error.HTTPError as e:

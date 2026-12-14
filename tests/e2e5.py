@@ -4,6 +4,7 @@ Runs the handler in-process: one LAN listener and one guest listener on free loo
 ports, so the live app is not needed. Pausing briefly writes config.json (restored).
 With --live it also starts a real cloudflared quick tunnel and logs in through it.
 """
+import atexit
 import http.client
 import json
 import sys
@@ -155,14 +156,16 @@ if "--live" in sys.argv:
     # Real cloudflared on a spare port, so it runs even while the live app has its tunnel open.
     app.Handler.config = dict(app.Handler.config, tunnel_port=8799)
     app.tunnel.start()
-    deadline = time.time() + 60
+    atexit.register(app.tunnel.stop)  # a crash below must not leave cloudflared running
+    deadline = time.time() + 90  # URL, then the app waits for its DNS before calling it up
     while time.time() < deadline and app.tunnel.status == "starting":
         time.sleep(0.5)
     check("live tunnel got a URL", app.tunnel.status == "on", app.tunnel.url or app.tunnel.error)
     if app.tunnel.url:
         print("   ", app.tunnel.url)
         ok = False
-        for _ in range(20):  # DNS for a new quick tunnel takes a few seconds
+        t_first = time.time()
+        for _ in range(30):  # should work at once now; retries only cover a slow resolver
             try:
                 with urllib.request.urlopen(app.tunnel.url + "/", timeout=15) as resp:
                     ok = resp.status == 200 and "ใส่ PIN" in resp.read().decode("utf-8")
@@ -170,7 +173,7 @@ if "--live" in sys.argv:
             except Exception as e:
                 last = e
                 time.sleep(3)
-        check("login page through tunnel", ok)
+        check("login page through tunnel", ok, f"{time.time() - t_first:.1f} s")
         opener = urllib.request.build_opener()
         req = urllib.request.Request(app.tunnel.url + "/login", urlencode({"pin": app.tunnel.pin}).encode(),
                                      method="POST")
