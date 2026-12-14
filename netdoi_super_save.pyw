@@ -1639,6 +1639,7 @@ class Tunnel:
         self.received = 0
         self.active = 0  # guest requests in progress
         self.active_lock = threading.Lock()
+        self.on_error = None  # set by the tray: tells the user why opening failed
 
     def touch(self):
         self.last_seen = time.monotonic()
@@ -1755,7 +1756,10 @@ class Tunnel:
                 log.warning("cloudflared exited (code %s)", code)
                 self.proc = None
                 self._close_server()
-                self._fail("tunnel หลุด กดเปิดใหม่")
+                if self.url:  # dropped later: menu line only, nobody just clicked
+                    self._fail("tunnel หลุด กดเปิดใหม่", popup=False)
+                else:
+                    self._fail("เปิด tunnel ไม่ได้ เช็คอินเทอร์เน็ตแล้วกดใหม่")
         update_tray()
 
     def stop(self, note=""):
@@ -1783,11 +1787,14 @@ class Tunnel:
             server.shutdown()
             server.server_close()
 
-    def _fail(self, message):
+    def _fail(self, message, popup=True):
         self.status = "error"
         self.error = message
         self.url = None
         log.warning("tunnel: %s", message)
+        if popup and self.on_error:
+            # Own thread: the caller holds self.lock and the dialog waits for the user.
+            threading.Thread(target=self.on_error, args=(message,), daemon=True).start()
 
     def menu_text(self):
         if self.status == "starting":
@@ -1942,6 +1949,11 @@ def ask_yes_no(text, title="Netdoi super Save"):
     return ctypes.windll.user32.MessageBoxW(None, text, title, flags) == IDYES
 
 
+def show_error(text, title="Netdoi super Save"):
+    MB_ICONERROR, MB_TOPMOST, MB_SETFOREGROUND = 0x10, 0x40000, 0x10000
+    ctypes.windll.user32.MessageBoxW(None, text, title, MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND)
+
+
 def tray_image():
     try:
         # Upper part of the logo is the mountain mark; the text is unreadable at tray size.
@@ -2053,6 +2065,11 @@ def main():
             log.exception("cannot change PIN")
             return
         log.info("new phone PIN from tray")  # shown in the tray menu
+
+    def tunnel_error(message):
+        show_error(f"เปิดให้คนนอกเข้าไม่ได้\n\n{message}\n\nรายละเอียดใน netdoi_super_save.log")
+
+    tunnel.on_error = tunnel_error
 
     def open_tunnel_qr():
         if tunnel.url:

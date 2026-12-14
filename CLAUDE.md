@@ -90,6 +90,9 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Backup before round 3: `.bak_20261214b` (.pyw + web/).
 - Pushed to GitHub 2026-12-14 (up to `9b8aa1e`, user said "push เลย"). Still ask before each future push.
 
+## Tunnel errors (2026-12-14)
+- Tunnel open failure shows a topmost error box (`Tunnel.on_error`, set in `main()` so tests never block); a drop after the URL was up only changes the menu line (2026-12-14, the user clicked on a PC without cloudflared and saw nothing). This PC (Dell) got cloudflared via winget the same day.
+
 ## Self-update button (2026-12-14)
 - User runs the app on several PCs; ALL are `git clone`s of the GitHub repo (user confirmed). Update = git only, no zip path.
 - Tray: line "เวอร์ชัน <sha> · <status>" + "อัปเดตโปรแกรม (เช็คจาก GitHub)". Click → `Updater.check()` (git fetch origin main, behind/ahead/dirty, commit subjects) → MessageBoxW yes/no listing the new commit subjects (+ warns tunnel closes, uploads restart) → `apply()` = `git merge --ff-only origin/main`, `compile()` the new .pyw, pip install if requirements.txt changed (python.exe next to pythonw); any failure → `git reset --hard <old>` and menu says "อัปเดตไม่สำเร็จ ใช้ตัวเดิมต่อ". Then `restart_app()`: stop tunnel, close LAN server (frees port), start detached pythonw of the script, `tray.stop()`.
