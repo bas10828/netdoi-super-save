@@ -1802,8 +1802,10 @@ class Tunnel:
                 else:
                     self.proc = None
                     self._close_server()
-                    self._fail("tunnel หลุด กดเปิดใหม่" if self.url else "เปิด tunnel ไม่ได้", "exit",
-                               last_error or f"exit code {code}")
+                    if self.url:  # dropped later: menu line only, nobody just clicked
+                        self._fail("tunnel หลุด กดเปิดใหม่", detail=last_error or f"exit code {code}")
+                    else:
+                        self._fail("เปิด tunnel ไม่ได้", "exit", last_error or f"exit code {code}")
         if retry:
             update_tray()
             time.sleep(3)
@@ -1902,6 +1904,7 @@ class Updater:
         self.latest = None  # newest release tag when it is newer than this machine
         self.notes = []  # (tag, release note) for every release newer than this machine
         self.edited = []  # tracked files changed on this machine
+        self.unpushed = 0  # commits on this machine that are on no remote (someone's work)
         self.status = ""  # menu text after the version
 
     def is_dev(self):
@@ -1946,6 +1949,11 @@ class Updater:
                     return False
                 self.git("fetch", "--quiet", "--tags", "--force", UPDATE_REMOTE)
                 self.version = self.describe()  # after the fetch, so a new tag on HEAD shows
+                self.unpushed = int(self.git("rev-list", "--count", "HEAD", "--not", "--remotes"))
+                if self.unpushed:
+                    # Work done on this machine (another dev PC): never move it away from that work.
+                    self.status = f"เครื่องนี้มีงาน {self.unpushed} commit ที่ยังไม่ push (ไม่อัปเดตให้)"
+                    return False
                 tags = self.git("tag", "-l", "v*", "--sort=-v:refname").split()
                 if not tags:
                     self.status = "ยังไม่มีเวอร์ชันที่ปล่อย"
@@ -2142,6 +2150,9 @@ def main():
             if updater.is_dev():
                 show_info(f"เครื่องนี้เป็นเครื่องพัฒนา ({updater.version}) ไม่ใช้ปุ่มอัปเดต\n\n"
                           "เวอร์ชันใหม่ปล่อยจากเครื่องนี้ (git tag) แล้วเครื่องอื่นกดอัปเดต", title)
+            elif updater.unpushed:
+                show_info(f"เครื่องนี้มีงาน {updater.unpushed} commit ที่ยังไม่ push ขึ้น GitHub ({updater.version})\n"
+                          "ไม่อัปเดตให้ กันงานในเครื่องนี้หาย\n\npush งานขึ้น GitHub ก่อน แล้วกดใหม่", title)
             elif updater.status == "ล่าสุดแล้ว":
                 show_info(f"เป็นเวอร์ชันล่าสุดแล้ว ({updater.version})\nไม่ต้องอัปเดต", title)
             elif updater.status == "ยังไม่มีเวอร์ชันที่ปล่อย":

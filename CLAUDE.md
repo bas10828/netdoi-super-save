@@ -2,6 +2,13 @@
 
 User rule: notes/memory about this program live in this folder (not in the global memory dir).
 
+## Which machine am I on? (read first)
+- **This PC** (user `This PC`, `config.json` has `"dev_machine": true`) = the only DEV machine: code changes, tests, releases.
+- **Dell** = TEST machine. Do NOT change code or CLAUDE.md there. Only report problems in `ISSUES.md` (newest first, template at the top), then push just that file:
+  `git checkout main` → `git pull --ff-only` → edit ISSUES.md → `git add ISSUES.md` → `git commit -m "Issue: <title>"` → `git push origin main`.
+  Afterwards the tray update button still works (a newer release tag moves the machine to it).
+- On the dev machine: `git pull` before starting work, read ISSUES.md for open problems, mark them "fixed in vX.Y.Z" when released.
+
 ## What it is
 - Python stdlib HTTP server + pystray tray icon: `netdoi_super_save.pyw`, run by `pythonw.exe` (Python 3.12). Web UI in `web/` (index.html, app.js, app.css, login.html, manifest.webmanifest) — part of the app, served from disk per request (UI edits need no restart; .pyw edits do).
 - Phone (Android, same Wi-Fi) opens `http://<PC LAN IP>:8765` (tray → แสดง QR code) → PIN → file manager for the shared folder.
@@ -61,6 +68,8 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - `setup.bat` → `scripts\setup.ps1` (moved to scripts\ 2026-12-12: Explorer hides extensions, user double-clicked setup.ps1 → Notepad; `$AppDir` = parent of scripts). ASCII only: PowerShell 5.1 reads BOM-less files as ANSI). Python 3.12 (py -3.12 / known paths, else winget, else python.org 3.12.10 quiet per-user) → pip -r requirements.txt → firewall rule "Netdoi super Save" for pythonw, Private+Domain, via UAC (`-NoFirewall` skips) → warns if network is Public → Startup .lnk → kill + start app, waits for port.
 - `uninstall.bat` → `scripts\uninstall.ps1`: stop app → remove Startup .lnk → remove firewall rule (UAC; `-NoFirewall`) → ask y/N: pip uninstall Pillow/pystray/segno/PyMuPDF, delete config/clips/qr/log/tmp (`-NoPrompt` = no to both). Never deletes share_dir, Python, app folder.
 - Tested on this PC with `-NoFirewall` (setup pass; uninstall -NoPrompt then setup again pass). Firewall/UAC step and fresh-PC Python install not tested yet.
+- Pushed to GitHub as `8bd979f` (user: "push เลย", 2026-11-28).
+- Not tested: firewall/UAC step, "y" answers in uninstall, fresh PC without Python. PyMuPDF 2.0 pulls heavy deps (onnxruntime, numpy) — big first install.
 
 ## Install on "This PC" (2026-12-12)
 - Ran setup.ps1 on this PC (user `This PC`, share `C:\Users\This PC\Desktop\Netdoi Share`). Found bug: fresh install with no config.json never started (`refresh_config()` returns on missing file → "cannot load config.json"). Fixed in `main()`: create config via `load_config()` first. This was why double-clicking setup.bat "didn't work" (it said finished but app never started). setup.ps1 now prints the log tail and fails if the port never opens. Tested double-click path (cmd /c setup.bat) with and without config.json: pass. uninstall.ps1: fixed `$local` list (one file → string, `+=` concatenated paths); tested `-NoFirewall` answering n/n, then setup.bat again: pass. Committed + pushed 2026-12-12.
@@ -107,6 +116,8 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - User: on another PC "open to outside" did not work, and asked for visible errors. Unknown cause there (not seen). Seen here twice: cloudflared exits at start with `failed to parse quick Tunnel ID: invalid UUID length: 0` (Cloudflare side, transient).
 - Now: cloudflared exiting before a URL is retried automatically (3 attempts, 3 s apart, menu "ลองครั้งที่ N"); a start with no URL after 45 s is killed. Every final failure pops a topmost MessageBox (`show_error`, own thread) with cause + fix (`TUNNEL_HELP`: missing → setup.bat / winget; port in use; timeout → network/firewall/antivirus; exit → cloudflared's last ERR line). Tray "ดู log (หาสาเหตุ error)" opens the log in Notepad.
 - `find_cloudflared()` also searches `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Cloudflare.cloudflared*` (winget install location; pythonw keeps its old PATH).
+- 2026-12-14: the Dell PC (Claude Sonnet there) pushed `40c512b` = its own error box for the same problem (`Tunnel.on_error`). Merged here keeping this version (help texts, retry, timeout) plus its rule: a tunnel that drops after the URL was up only changes the menu line, no box. Cause on Dell was "cloudflared not installed"; Dell installed it via winget the same day.
+- User decision 2026-12-14: **the Dell PC is the TEST machine** — it only receives releases via the tray button; the user will not commit/push from it again. "This PC" is the only dev machine. (Safety kept anyway: the updater refuses any machine whose HEAD has commits on no remote, besides the `dev_machine` flag.) Test new releases on Dell before relying on them elsewhere.
 - `tests/e2e8.py` (fake cloudflared .bat: missing / failing / flaky-then-ok / hanging, + real start after error): 16 pass. Backup `.bak_20261214d`.
 
 ## Open

@@ -147,6 +147,15 @@ try:
     git(clone, "checkout", "-q", "--force", "origin/main")
     check("ahead of release -> not downgraded", up.check() is False and up.status == "ล่าสุดแล้ว", up.status)
 
+    # ---- unpushed work on this machine (another dev PC) is never moved away from
+    release("v1.3.4", "ok", {"README.md": "1.3.4\n"})
+    (clone / "mine.txt").write_text("x", encoding="utf-8")
+    git(clone, "add", "mine.txt")
+    git(clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "my work")
+    mine = head()
+    check("unpushed commit -> refuse", up.check() is False and up.unpushed == 1 and "ยังไม่ push" in up.status, up.status)
+    check("unpushed commit untouched", head() == mine)
+
     # ---- the dev machine never updates
     dev_up = app.Updater(clone, dev=True)
     check("dev machine -> no update", dev_up.check() is False and "เครื่องพัฒนา" in dev_up.status, dev_up.status)
