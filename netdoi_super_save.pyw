@@ -734,7 +734,7 @@ class Handler(BaseHTTPRequestHandler):
     def client_ip(self):
         # Only the tunnel listener can trust Cf-Connecting-IP: it is bound to loopback.
         if self.guest:
-            return self.headers.get("Cf-Connecting-IP", "") or "tunnel"
+            return (self.headers.get("Cf-Connecting-IP", "") or "?") + " (tunnel)"
         return self.client_address[0]
 
     def expected_pin(self):
@@ -994,7 +994,7 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("cannot set clipboard", exc_info=True)
             copied = False
         notify(("Copy แล้ว กด Ctrl+V วางได้เลย\n" if copied else "") + clip["text"], "ข้อความจากโทรศัพท์")
-        log.info("text from %s (%d chars)", self.client_address[0], len(clip["text"]))
+        log.info("text from %s (%d chars)", self.client_ip(), len(clip["text"]))
         self.reply_json({"item": clip, "copied": copied})
 
     def handle_clip_pull(self):
@@ -1229,7 +1229,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 log.warning("cannot recycle %s", path, exc_info=True)
                 failed.append(name)
-        log.info("recycled %d item(s) from %r by %s%s", len(deleted), base_rel, self.client_address[0],
+        log.info("recycled %d item(s) from %r by %s%s", len(deleted), base_rel, self.client_ip(),
                  f", failed {failed!r}" if failed else "")
         self.reply_json({"deleted": deleted, "failed": failed}, 200 if deleted or not failed else 409)
 
@@ -1263,7 +1263,7 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("cannot rename %s", source, exc_info=True)
             self.reply_json({"error": "เปลี่ยนชื่อไม่ได้ (ไฟล์อาจเปิดค้างอยู่ในคอม)"}, 409)
             return
-        log.info("renamed %r -> %r by %s", str(source.relative_to(self.share_dir)), new, self.client_address[0])
+        log.info("renamed %r -> %r by %s", str(source.relative_to(self.share_dir)), new, self.client_ip())
         self.reply_json({"name": new})
 
     def handle_mkdir(self):
@@ -1288,7 +1288,7 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("cannot create folder %r in %s", name, folder, exc_info=True)
             self.reply_json({"error": "สร้างโฟลเดอร์ไม่ได้"}, 500)
             return
-        log.info("created folder %r by %s", join_rel(base_rel, name), self.client_address[0])
+        log.info("created folder %r by %s", join_rel(base_rel, name), self.client_ip())
         self.reply_json({"name": name})
 
     def handle_zip_download(self, token):
@@ -1320,7 +1320,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             log.info("zip download interrupted: %s", filename)
             return
-        log.info("zip %s sent to %s (%d files, %d skipped)", filename, self.client_address[0], added, skipped)
+        log.info("zip %s sent to %s (%d files, %d skipped)", filename, self.client_ip(), added, skipped)
 
     @staticmethod
     def add_to_zip(archive, path, arcname):
@@ -1393,8 +1393,8 @@ class Handler(BaseHTTPRequestHandler):
                 part.unlink(missing_ok=True)
             except OSError:
                 log.warning("cannot remove %s", part)
-        log.info("received %r (%d bytes) from %s%s", str(saved.relative_to(self.share_dir)), length,
-                 self.client_ip(), " (tunnel)" if self.guest else "")
+        log.info("received %r (%d bytes) from %s", str(saved.relative_to(self.share_dir)), length,
+                 self.client_ip())
         self.reply(200, saved.name)
 
 
@@ -1599,7 +1599,9 @@ def update_tray():
     if tray is None or not tray_images:
         return
     try:
-        tray.icon = tray_images["paused" if is_paused() else "on"]
+        image = tray_images["paused" if is_paused() else "on"]
+        if tray.icon is not image:  # re-setting the same icon can fail on Windows (WinError 1402)
+            tray.icon = image
         tray.title = tray_title()
         tray.update_menu()
     except Exception:
