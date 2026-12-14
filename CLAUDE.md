@@ -86,6 +86,7 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - setup.ps1 step 3b: cloudflared via winget (optional, non-fatal, `-NoCloudflared`). Parse-checked in PS 5.1 + 7; winget install path not run (already installed here).
 - Tests: `tests/e2e6.py` (pieces, resume, cancel, guest counter, 8-digit PIN; `--live` = 24 MB in 3 pieces through a real tunnel (1.6 s/piece, bytes match), busy tunnel stays open, idle auto-off) 32 pass with --live. Once cloudflared exited with code 1 at start (Cloudflare side, transient); app shows "tunnel หลุด กดเปิดใหม่". e2e.py / e2e3.py not run this session (e2e.py deletes new files in share root). ui_flow now also uploads a 20 MB file through the page (pieces) and waits for the Recycle Bin: 29 pass. e2e2 70, e2e4 41, e2e5 31 (+ live) pass.
 - Backup before round 3: `.bak_20261214b` (.pyw + web/).
+- Pushed to GitHub 2026-12-14 (up to `9b8aa1e`, user said "push เลย"). Still ask before each future push.
 
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).
