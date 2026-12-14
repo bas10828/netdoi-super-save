@@ -66,11 +66,15 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Ran setup.ps1 on this PC (user `This PC`, share `C:\Users\This PC\Desktop\Netdoi Share`). Found bug: fresh install with no config.json never started (`refresh_config()` returns on missing file → "cannot load config.json"). Fixed in `main()`: create config via `load_config()` first. This was why double-clicking setup.bat "didn't work" (it said finished but app never started). setup.ps1 now prints the log tail and fails if the port never opens. Tested double-click path (cmd /c setup.bat) with and without config.json: pass. uninstall.ps1: fixed `$local` list (one file → string, `+=` concatenated paths); tested `-NoFirewall` answering n/n, then setup.bat again: pass. Committed + pushed 2026-12-12.
 - Firewall rule present (Private+Domain, this pythonw). Network "Cisco_test" = Private. LAN IPs 192.168.200.26 / 192.168.114.125.
 
-## Idea saved, not started: Cloudflare quick tunnel (2026-12-12)
-- User wants an on/off button for a temporary `cloudflared tunnel --url http://127.0.0.1:8765` (random trycloudflare.com URL) so people outside the LAN can swap files. Temporary is fine (URL changes each start). Share folder is normally empty (just a phone<->PC transfer spot), so guest delete/rename limits are NOT important to the user.
-- Still worth doing when built: login rate limit / longer PIN while tunnel is on, block screen capture + clipboard for requests with `Cf-Connecting-IP`, tray toggle + show URL/QR, setup installs cloudflared (winget). CF free limit 100 MB per upload request (chunked upload needed for bigger).
-- User said "not now, just note it" (low tokens).
-- User confirmed (2026-12-12): tunnel visitors must NOT get screen capture or the text/clipboard panel (pull, history, send). Files only. LAN phone keeps everything.
+## Cloudflare quick tunnel (built 2026-12-14)
+- Tray checkbox "เปิดให้คนนอกเข้า (Cloudflare ชั่วคราว)" → `Tunnel.start()`: opens a 2nd listener `127.0.0.1:8766` (`config.json` `tunnel_port` optional, `Server.guest = True`) and runs `cloudflared tunnel --url http://127.0.0.1:8766 --no-autoupdate` (CREATE_NO_WINDOW). URL parsed from stderr (all lines go to the log), then QR (URL + PIN) opens. Tray shows status line, "QR ลิงก์คนนอก + PIN", "copy ลิงก์คนนอก + PIN". Never saved: off after restart. Stopped on exit.
+- Guest = which socket the request came in on (not a header). Guest PIN = random 8 digits per tunnel start (memory only); guest cookie = HMAC(secret, "guest:"+pin), Secure, 1 day. LAN PIN/cookie never work on the tunnel and vice versa; stopping the tunnel ends all guest sessions.
+- Guests: files only. `/capture` and `/api/clips*` → 403; page gets `<body class="guest">` (CSS hides ข้อความ/จอคอม). Login lock is global for guests: 10 wrong PINs → 10 min. Upload > 95 MB refused in the page (Cloudflare 100 MB limit). Pause covers the guest listener.
+- cloudflared found via PATH or `C:\Program Files (x86)\cloudflared\cloudflared.exe` (installed on this PC). setup.ps1 does NOT install it yet (winget package is machine-wide → UAC).
+- `tests/e2e5.py` (in-process, no live app needed; `--live` also runs a real tunnel and logs in through it): 34 checks pass 2026-12-14.
+- Not done: chunked upload for > 100 MB through the tunnel.
+- Backup before this: `.bak_20261214` (.pyw + web/).
+- Tests had hard-coded `D:\THEKKBox\...` paths → now relative to the test file (2026-12-14). `tests/pylib` installed on this PC. ui_flow "list refreshed after delete" can fail once on timing (Recycle Bin slow); rerun passes.
 
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).

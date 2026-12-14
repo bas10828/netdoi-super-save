@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-APP = Path(r"D:\THEKKBox\DEV\netdoi-super-save")
+APP = Path(__file__).resolve().parent.parent
 config = json.loads((APP / "config.json").read_text(encoding="utf-8-sig"))
 share = Path(config["share_dir"])
 port = config["port"]

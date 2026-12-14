@@ -69,6 +69,18 @@ MAX_JSON_BODY = 1024 * 1024
 CLIPS_PATH = APP_DIR / "clips.json"
 MAX_CLIPS = 50
 MAX_CLIP_CHARS = 100_000
+# Cloudflare quick tunnel: guests reach a second listener on loopback only, so being a guest
+# depends on which socket the request came in on, never on a header.
+DEFAULT_GUEST_PORT = 8766
+GUEST_PIN_DIGITS = 8
+GUEST_MAX_FAILS = 10  # wrong guest PINs (from anyone) before guest login is locked
+GUEST_LOCK_SECONDS = 600
+CLOUDFLARED_PATHS = [
+    Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "cloudflared" / "cloudflared.exe",
+    Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "cloudflared" / "cloudflared.exe",
+    Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "cloudflared.exe",
+]
+TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 KIND_EXTENSIONS = {
     "image": "jpg jpeg png gif webp bmp avif heic heif tif tiff svg ico",
@@ -116,6 +128,7 @@ zip_jobs = {}  # token -> (expires, [(arcname, path)], filename)
 clipboard_lock = threading.Lock()
 clips_lock = threading.Lock()
 tray = None  # pystray.Icon once the tray is running
+guest_fails = [0, 0.0]  # wrong guest PINs, guest login locked until (monotonic)
 
 
 def setup_logging():
@@ -212,7 +225,7 @@ def lan_ip():
         return "127.0.0.1"
 
 
-def show_qr(url):
+def show_qr(url, caption=None):
     """Save a QR code of the phone URL next to the script and open it in the image viewer."""
     import segno  # imported here so the server still runs if segno is missing
 
@@ -220,11 +233,13 @@ def show_qr(url):
     segno.make(url, error="m").save(buffer, kind="png", scale=12, border=4)
     code = Image.open(io.BytesIO(buffer.getvalue())).convert("RGB")
     font = ImageFont.load_default(size=34)
-    width = max(code.width, int(font.getlength(url)) + 60)
-    image = Image.new("RGB", (width, code.height + 70), "white")
+    lines = [url] + ([caption] if caption else [])
+    width = max(code.width, max(int(font.getlength(line)) for line in lines) + 60)
+    image = Image.new("RGB", (width, code.height + 20 + 50 * len(lines)), "white")
     image.paste(code, ((width - code.width) // 2, 0))
     draw = ImageDraw.Draw(image)
-    draw.text((image.width // 2, code.height + 20), url, fill="black", font=font, anchor="mt")
+    for n, line in enumerate(lines):
+        draw.text((image.width // 2, code.height + 20 + 50 * n), line, fill="black", font=font, anchor="mt")
     path = APP_DIR / "qr.png"
     image.save(path)
     os.startfile(path)
@@ -711,8 +726,28 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- helpers
 
+    @property
+    def guest(self):
+        """True when the request came in through the Cloudflare tunnel listener."""
+        return getattr(self.server, "guest", False)
+
+    def client_ip(self):
+        # Only the tunnel listener can trust Cf-Connecting-IP: it is bound to loopback.
+        if self.guest:
+            return self.headers.get("Cf-Connecting-IP", "") or "tunnel"
+        return self.client_address[0]
+
+    def expected_pin(self):
+        return tunnel.pin if self.guest else str(self.config["pin"])
+
     def session_token(self):
         key = bytes.fromhex(self.config["secret"])
+        if self.guest:
+            # A new guest PIN per tunnel start: stopping the tunnel ends every guest session,
+            # and a LAN cookie never works here (nor a guest cookie on the LAN).
+            if not tunnel.pin:
+                return None
+            return hmac.new(key, ("guest:" + tunnel.pin).encode(), hashlib.sha256).hexdigest()
         return hmac.new(key, str(self.config["pin"]).encode(), hashlib.sha256).hexdigest()
 
     def is_authorized(self):
@@ -722,7 +757,8 @@ class Handler(BaseHTTPRequestHandler):
         except CookieError:
             return False
         item = cookie.get(COOKIE_NAME)
-        return bool(item) and hmac.compare_digest(item.value.encode(), self.session_token().encode())
+        token = self.session_token()
+        return bool(item and token) and hmac.compare_digest(item.value.encode(), token.encode())
 
     def start(self, status, content_type, length=None, headers=None, cache="no-store"):
         self.send_response(status)
@@ -773,6 +809,10 @@ class Handler(BaseHTTPRequestHandler):
         refresh_config()  # pick up a pause set from the tray or by editing config.json
         return is_paused()
 
+    def guest_forbidden(self, path):
+        # Tunnel visitors get files only: no screen capture, no text/clipboard.
+        return self.guest and (path == "/capture" or path == "/api/clips" or path.startswith("/api/clips/"))
+
     def paused_reply(self, path):
         if path == "/":
             self.reply(503, web_file("paused.html"), "text/html; charset=utf-8",
@@ -790,12 +830,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.paused_reply(path)
             elif path == "/":
                 if self.is_authorized():
-                    self.reply(200, web_file("index.html"), "text/html; charset=utf-8",
-                               {"Content-Security-Policy": PAGE_CSP})
+                    page = web_file("index.html")
+                    if self.guest:
+                        page = page.replace("<body>", '<body class="guest">', 1)
+                    self.reply(200, page, "text/html; charset=utf-8", {"Content-Security-Policy": PAGE_CSP})
                 else:
                     self.login_page()
             elif not self.is_authorized():
                 self.reply(401, "unauthorized")
+            elif self.guest_forbidden(path):
+                self.reply(403, "ใช้ได้เฉพาะในวง Wi-Fi เดียวกัน")
             elif path == "/api/list":
                 self.handle_list()
             elif path == "/api/search":
@@ -833,6 +877,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.handle_upload()
             elif not self.is_authorized():
                 self.reply(401, "unauthorized")
+            elif self.guest_forbidden(path):
+                self.reply(403, "ใช้ได้เฉพาะในวง Wi-Fi เดียวกัน")
             elif path == "/capture":
                 self.handle_capture()
             elif path == "/api/zip":
@@ -870,6 +916,9 @@ class Handler(BaseHTTPRequestHandler):
         form = parse_qs(body.decode("utf-8", "replace"))
         pin = form.get("pin", [""])[0].strip()
         refresh_config()
+        if self.guest:
+            self.handle_guest_login(pin)
+            return
         with fail_lock:
             count, locked_until = failures.get(ip, (0, 0))
             locked = time.monotonic() < locked_until
@@ -889,6 +938,29 @@ class Handler(BaseHTTPRequestHandler):
             cookie = f"{COOKIE_NAME}={self.session_token()}; Max-Age=2592000; Path=/; HttpOnly; SameSite=Strict"
             self.reply(303, headers={"Location": "/", "Set-Cookie": cookie})
         else:
+            self.login_page(401, "PIN ไม่ถูกต้อง")
+
+    def handle_guest_login(self, pin):
+        # Every guest shares one counter: through the tunnel all of them come from loopback,
+        # and a per-address limit is useless against many addresses anyway.
+        expected = tunnel.pin
+        with fail_lock:
+            locked = time.monotonic() < guest_fails[1]
+            correct = bool(expected) and not locked and hmac.compare_digest(pin.encode(), expected.encode())
+            if not correct and not locked:
+                guest_fails[0] += 1
+                if guest_fails[0] >= GUEST_MAX_FAILS:
+                    guest_fails[:] = [0, time.monotonic() + GUEST_LOCK_SECONDS]
+                    log.warning("guest login locked (too many wrong PINs)")
+        if locked:
+            self.login_page(429, "ใส่ผิดหลายครั้ง รอ 10 นาที")
+        elif correct:
+            log.info("guest login from %s", self.client_ip())
+            cookie = (f"{COOKIE_NAME}={self.session_token()}; Max-Age=86400; Path=/; "
+                      "HttpOnly; Secure; SameSite=Strict")
+            self.reply(303, headers={"Location": "/", "Set-Cookie": cookie})
+        else:
+            log.info("wrong guest PIN from %s", self.client_ip())
             self.login_page(401, "PIN ไม่ถูกต้อง")
 
     def handle_capture(self):
@@ -1318,19 +1390,161 @@ class Handler(BaseHTTPRequestHandler):
                 part.unlink(missing_ok=True)
             except OSError:
                 log.warning("cannot remove %s", part)
-        log.info("received %r (%d bytes) from %s", str(saved.relative_to(self.share_dir)), length,
-                 self.client_address[0])
+        log.info("received %r (%d bytes) from %s%s", str(saved.relative_to(self.share_dir)), length,
+                 self.client_ip(), " (tunnel)" if self.guest else "")
         self.reply(200, saved.name)
 
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    guest = False  # True for the listener that cloudflared forwards to
     # On Windows address reuse would let a second instance bind the same port.
     allow_reuse_address = False
 
     def handle_error(self, request, client_address):
         # pythonw has no stderr, so unexpected handler errors go to the log file.
         log.exception("error while handling a request from %s", client_address[0])
+
+
+def find_cloudflared():
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    for path in CLOUDFLARED_PATHS:
+        if path.is_file():
+            return str(path)
+    return None
+
+
+class Tunnel:
+    """Temporary Cloudflare quick tunnel (random trycloudflare.com URL) to a guest listener.
+
+    Never saved in config.json: it is off after every restart.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc = None
+        self.server = None
+        self.pin = None
+        self.url = None
+        self.status = "off"  # off / starting / on / error
+        self.error = ""
+
+    @property
+    def running(self):
+        return self.status in ("starting", "on")
+
+    def start(self, on_url=None):
+        try:
+            self._start(on_url)
+        finally:
+            update_tray()
+
+    def _start(self, on_url):
+        with self.lock:
+            if self.running:
+                return
+            exe = find_cloudflared()
+            if not exe:
+                self._fail("ไม่พบ cloudflared (ติดตั้ง: winget install Cloudflare.cloudflared)")
+                return
+            port = int(Handler.config.get("tunnel_port") or DEFAULT_GUEST_PORT)
+            try:
+                server = Server(("127.0.0.1", port), Handler)
+            except OSError:
+                log.exception("cannot open guest port %s", port)
+                self._fail(f"เปิดพอร์ต {port} ไม่ได้")
+                return
+            server.guest = True
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.server = server
+            self.pin = "".join(secrets.choice("0123456789") for _ in range(GUEST_PIN_DIGITS))
+            self.url = None
+            self.error = ""
+            with fail_lock:
+                guest_fails[:] = [0, 0.0]
+            try:
+                self.proc = subprocess.Popen(
+                    [exe, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                    creationflags=subprocess.CREATE_NO_WINDOW)
+            except OSError:
+                log.exception("cannot run cloudflared")
+                self._close_server()
+                self._fail("เปิด cloudflared ไม่ได้")
+                return
+            self.status = "starting"
+            log.info("tunnel starting (guest port %s)", port)
+            threading.Thread(target=self._watch, args=(self.proc, on_url), daemon=True).start()
+
+    def _watch(self, proc, on_url):
+        # cloudflared prints the URL (and every error) on stderr; read it until it exits.
+        for raw in proc.stderr:
+            line = raw.decode("utf-8", "replace").rstrip()
+            if line:
+                log.info("cloudflared: %s", line)
+            match = TUNNEL_URL_RE.search(line)
+            if match and self.proc is proc and not self.url:
+                self.url = match.group(0)
+                self.status = "on"
+                log.info("tunnel up: %s", self.url)
+                update_tray()
+                if on_url:
+                    try:
+                        on_url()
+                    except Exception:
+                        log.exception("tunnel callback failed")
+        code = proc.wait()
+        with self.lock:
+            if self.proc is proc:  # died by itself, not stopped from the tray
+                log.warning("cloudflared exited (code %s)", code)
+                self.proc = None
+                self._close_server()
+                self._fail("tunnel หลุด กดเปิดใหม่")
+        update_tray()
+
+    def stop(self):
+        with self.lock:
+            proc, self.proc = self.proc, None
+            if proc:
+                proc.terminate()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            self._close_server()
+            if self.status != "off":
+                log.info("tunnel stopped")
+            self.status = "off"
+            self.url = None
+            self.error = ""
+        update_tray()
+
+    def _close_server(self):
+        server, self.server = self.server, None
+        self.pin = None  # ends every guest session
+        if server:
+            server.shutdown()
+            server.server_close()
+
+    def _fail(self, message):
+        self.status = "error"
+        self.error = message
+        self.url = None
+        log.warning("tunnel: %s", message)
+
+    def menu_text(self):
+        if self.status == "starting":
+            return "คนนอก: กำลังเปิด tunnel..."
+        if self.status == "on":
+            return f"คนนอก: {self.url}  PIN {self.pin}"
+        if self.status == "error":
+            return f"คนนอก: {self.error}"
+        return "คนนอก: ปิดอยู่"
+
+
+tunnel = Tunnel()
 
 
 def tray_image():
@@ -1404,7 +1618,29 @@ def main():
 
     def stop(icon, _item):
         log.info("exit from tray")
+        tunnel.stop()
         icon.stop()
+
+    def open_tunnel_qr():
+        if tunnel.url:
+            try:
+                show_qr(tunnel.url, f"PIN {tunnel.pin}")
+            except Exception:
+                log.exception("cannot show tunnel QR code")
+
+    def toggle_tunnel():
+        if tunnel.running:
+            tunnel.stop()
+        else:
+            # Runs on the tray thread; cloudflared's URL arrives a few seconds later.
+            threading.Thread(target=tunnel.start, args=(open_tunnel_qr,), daemon=True).start()
+
+    def copy_tunnel():
+        if tunnel.url:
+            try:
+                set_clipboard_text(f"{tunnel.url}\nPIN {tunnel.pin}")
+            except OSError:
+                log.warning("cannot copy tunnel link", exc_info=True)
 
     def open_qr():
         try:
@@ -1441,6 +1677,13 @@ def main():
         pystray.MenuItem("เปิด folder แชร์", lambda: os.startfile(Handler.share_dir), default=True),
         pystray.MenuItem("หยุดแชร์ชั่วคราว", lambda: toggle_pause(), checked=lambda _: is_paused()),
         pystray.MenuItem(lambda _: f"http://{lan_ip()}:{config['port']}", None, enabled=False),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("เปิดให้คนนอกเข้า (Cloudflare ชั่วคราว)", lambda: toggle_tunnel(),
+                         checked=lambda _: tunnel.running),
+        pystray.MenuItem(lambda _: tunnel.menu_text(), None, enabled=False),
+        pystray.MenuItem("QR ลิงก์คนนอก + PIN", lambda: open_tunnel_qr(), visible=lambda _: bool(tunnel.url)),
+        pystray.MenuItem("copy ลิงก์คนนอก + PIN", lambda: copy_tunnel(), visible=lambda _: bool(tunnel.url)),
+        pystray.Menu.SEPARATOR,
         pystray.MenuItem("ดู/แก้ตั้งค่า (config.json)", lambda: open_config()),
         pystray.MenuItem("ปิดโปรแกรม", stop),
     )
@@ -1448,6 +1691,7 @@ def main():
     tray_images["paused"] = paused_image(tray_images["on"])
     tray = pystray.Icon("netdoi_super_save", tray_images["paused" if is_paused() else "on"], tray_title(), menu)
     tray.run()
+    tunnel.stop()
     server.shutdown()
     server.server_close()
     return 0

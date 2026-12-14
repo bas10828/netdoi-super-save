@@ -19,7 +19,7 @@ import websocket  # noqa: E402
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 APP = "http://127.0.0.1:8765"
-config = json.loads(Path(r"D:\THEKKBox\DEV\netdoi-super-save\config.json").read_text(encoding="utf-8-sig"))
+config = json.loads((Path(__file__).resolve().parent.parent / "config.json").read_text(encoding="utf-8-sig"))
 share = Path(config["share_dir"])
 demo = share / "_demo_flow"
 work = Path(tempfile.mkdtemp(prefix="flow-", dir=HERE))

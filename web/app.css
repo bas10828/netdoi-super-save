@@ -309,3 +309,6 @@ body.login { display: grid; place-items: center; min-height: 100vh; padding: 16p
 .ask-msg { min-height: 1.4em; color: var(--danger); font-size: 14px; margin: 6px 0; }
 .ask-buttons { display: flex; gap: 8px; justify-content: flex-end; }
 .ask-buttons .btn { flex: 1; padding: 13px; }
+
+/* Visitors through the Cloudflare tunnel get files only. */
+body.guest #textBtn, body.guest #screenBtn { display: none; }

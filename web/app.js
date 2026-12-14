@@ -787,6 +787,9 @@ document.addEventListener('keydown', e => {
 
 // ----------------------------------------------------------------- uploads
 const upload = { active: false, cancelled: false, xhr: null };
+// Visitors through the Cloudflare tunnel: files only, and Cloudflare refuses bodies over 100 MB.
+const GUEST = document.body.classList.contains('guest');
+const GUEST_MAX_UPLOAD = 95 * 1024 * 1024;
 
 function sendFile(file, dir, onProgress) {
   return new Promise((resolve, reject) => {
@@ -829,6 +832,12 @@ async function startUploads(files, dir) {
   for (let i = 0; i < files.length; i++) {
     const { row, status } = rows[i];
     if (upload.cancelled) { status.textContent = 'ยกเลิก'; status.className = 's err'; continue; }
+    if (GUEST && files[i].size > GUEST_MAX_UPLOAD) {
+      status.textContent = 'ใหญ่เกิน 95 MB ส่งผ่านลิงก์นอกไม่ได้';
+      status.className = 's err';
+      done += files[i].size;
+      continue;
+    }
     status.textContent = '0%';
     row.scrollIntoView({ block: 'nearest' });
     try {

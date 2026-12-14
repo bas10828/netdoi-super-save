@@ -14,7 +14,7 @@ import websocket  # noqa: E402
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 APP = "http://127.0.0.1:8765"
-PIN = json.loads(Path(r"D:\THEKKBox\DEV\netdoi-super-save\config.json").read_text(encoding="utf-8-sig"))["pin"]
+PIN = json.loads((Path(__file__).resolve().parent.parent / "config.json").read_text(encoding="utf-8-sig"))["pin"]
 OUT = HERE / "shots"
 OUT.mkdir(exist_ok=True)
 dark = "--dark" in sys.argv
