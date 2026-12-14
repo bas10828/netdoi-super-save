@@ -1627,12 +1627,16 @@ def find_cloudflared():
     return None
 
 
-def show_error(text, title="Netdoi super Save"):
-    """Error box on the PC, in its own thread so the caller never waits for the click."""
-    MB_ICONWARNING, MB_TOPMOST, MB_SETFOREGROUND = 0x30, 0x40000, 0x10000
+def show_error(text, title="Netdoi super Save", icon=0x30):
+    """Message box on the PC, in its own thread so the caller never waits for the click."""
+    MB_TOPMOST, MB_SETFOREGROUND = 0x40000, 0x10000
     threading.Thread(target=ctypes.windll.user32.MessageBoxW,
-                     args=(None, text, title, MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND),
+                     args=(None, text, title, icon | MB_TOPMOST | MB_SETFOREGROUND),
                      daemon=True).start()
+
+
+def show_info(text, title="Netdoi super Save"):
+    show_error(text, title, icon=0x40)
 
 
 TUNNEL_HELP = {
@@ -1989,7 +1993,7 @@ updater = Updater(APP_DIR)
 main_server = None  # the LAN listener, so a restart can close it first
 
 
-def restart_app():
+def restart_app(updated=False):
     """Start a fresh copy of this script and quit this one (after an update)."""
     tunnel.stop()
     if main_server:
@@ -1999,7 +2003,8 @@ def restart_app():
     exe = Path(sys.executable)
     if exe.with_name("pythonw.exe").exists():
         exe = exe.with_name("pythonw.exe")
-    subprocess.Popen([str(exe), str(Path(__file__).resolve())], cwd=APP_DIR, close_fds=True,
+    args = [str(exe), str(Path(__file__).resolve())] + (["--updated"] if updated else [])
+    subprocess.Popen(args, cwd=APP_DIR, close_fds=True,
                      creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
     log.info("restarting after update")
     if tray:
@@ -2091,10 +2096,21 @@ def main():
         icon.stop()
 
     def update_now():
+        # Every click ends in a box: the menu line alone looked like nothing happened.
+        title = "อัปเดต Netdoi super Save"
         if updater.lock.locked():
+            show_info("กำลังเช็คหรืออัปเดตอยู่ รอสักครู่", title)
             return
         if not updater.check():
-            return  # the menu line says why (latest / dev machine / error)
+            if updater.status == "ล่าสุดแล้ว":
+                show_info(f"เป็นเวอร์ชันล่าสุดแล้ว ({updater.version})\nไม่ต้องอัปเดต", title)
+            elif "ยังไม่ push" in updater.status:
+                show_info(f"เครื่องนี้มีงานที่แก้ไว้แต่ยังไม่ push ขึ้น GitHub ({updater.version})\n"
+                          "ไม่อัปเดตให้ กันงานในเครื่องนี้หาย", title)
+            else:
+                show_error(f"{updater.status}\n\nเช็คว่าคอมต่อเน็ตอยู่ แล้วกดใหม่\n"
+                           "(ดูรายละเอียดได้ใน tray > ดู log)", title)
+            return
         news = "\n".join("• " + line for line in updater.subjects[:10])
         if len(updater.subjects) > 10:
             news += f"\n• ... อีก {len(updater.subjects) - 10} รายการ"
@@ -2107,8 +2123,9 @@ def main():
         try:
             updater.apply()
         except UpdateError:
+            show_error(f"{updater.status}\n\nโปรแกรมยังใช้ตัวเดิมได้ตามปกติ\n(ดูรายละเอียดได้ใน tray > ดู log)", title)
             return
-        restart_app()
+        restart_app(updated=True)
 
     def check_updates_forever():
         time.sleep(30)
@@ -2221,6 +2238,9 @@ def main():
     except UpdateError:
         pass
     threading.Thread(target=check_updates_forever, daemon=True).start()
+    if "--updated" in sys.argv:
+        show_info(f"อัปเดตเสร็จแล้ว ตอนนี้เป็นเวอร์ชัน {updater.version}\nโปรแกรมเริ่มใหม่เรียบร้อย",
+                  "อัปเดต Netdoi super Save")
     tray = pystray.Icon("netdoi_super_save", tray_images["paused" if is_paused() else "on"], tray_title(), menu)
     tray.run()
     tunnel.stop()
