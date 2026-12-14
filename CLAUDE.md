@@ -9,6 +9,16 @@ User rule: notes/memory about this program live in this folder (not in the globa
   Afterwards the tray update button still works (a newer release tag moves the machine to it).
 - On the dev machine: `git pull` before starting work, read ISSUES.md for open problems, mark them "fixed in vX.Y.Z" when released.
 
+### Message to Claude on Dell (from the dev machine, 2026-12-14) — do this once
+1. Dell is now the TEST machine. Do not edit code, tests or CLAUDE.md here, and do not push anything except ISSUES.md.
+2. Get v1.0.0: tray > "อัปเดตโปรแกรม" (old updater ff-pulls main). If no yes/no box appears: in the app folder run `git stash` (keeps any local edits) then `git pull --ff-only`, then double-click setup.bat.
+3. Check: tray line reads "เวอร์ชัน v1.0.0 · ล่าสุดแล้ว"; pressing the update button answers with a box.
+4. Test on Dell and report each problem in ISSUES.md (template at its top), then push only that file (steps above):
+   - outside link: "copy ลิงก์ส่งให้คนข้างนอก (วางใน LINE ได้)" → open from a phone on 4G/LINE → upload a big file (>100 MB) and a photo; download one back
+   - error boxes: anything that pops up, copy its text
+   - phone on the same Wi-Fi: browse, upload, text panel, screen capture
+5. Later releases arrive through the tray button ("อัปเดตเป็น vX.Y.Z"). After the button has moved Dell to a tag, HEAD is detached: run `git checkout main` + `git pull --ff-only` before writing ISSUES.md.
+
 ## What it is
 - Python stdlib HTTP server + pystray tray icon: `netdoi_super_save.pyw`, run by `pythonw.exe` (Python 3.12). Web UI in `web/` (index.html, app.js, app.css, login.html, manifest.webmanifest) — part of the app, served from disk per request (UI edits need no restart; .pyw edits do).
 - Phone (Android, same Wi-Fi) opens `http://<PC LAN IP>:8765` (tray → แสดง QR code) → PIN → file manager for the shared folder.
