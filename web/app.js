@@ -787,11 +787,73 @@ document.addEventListener('keydown', e => {
 
 // ----------------------------------------------------------------- uploads
 const upload = { active: false, cancelled: false, xhr: null };
-// Visitors through the Cloudflare tunnel: files only, and Cloudflare refuses bodies over 100 MB.
-const GUEST = document.body.classList.contains('guest');
-const GUEST_MAX_UPLOAD = 95 * 1024 * 1024;
+// Files above SIMPLE_MAX go in pieces: resumable after a dropped connection, and each piece
+// stays far below Cloudflare's 100 MB limit for the outside link.
+const SIMPLE_MAX = 8 * 1024 * 1024;
+const PIECE = 8 * 1024 * 1024;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-function sendFile(file, dir, onProgress) {
+function sendFile(file, dir, onProgress, onNote) {
+  return file.size > SIMPLE_MAX ? sendInPieces(file, dir, onProgress, onNote) : sendWhole(file, dir, onProgress);
+}
+
+function sendPiece(id, offset, blob, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    upload.xhr = xhr;
+    xhr.open('POST', '/api/upload/piece?id=' + q(id) + '&offset=' + offset);
+    xhr.upload.onprogress = e => onProgress(e.loaded);
+    const fail = (message, extra) => reject(Object.assign(new Error(message), extra));
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (e) { /* plain text reply */ }
+      if (xhr.status === 200 && data) resolve(data);
+      else fail((data && data.error) || xhr.responseText || 'ส่งไม่สำเร็จ', { status: xhr.status, data });
+    };
+    xhr.onerror = () => fail('การเชื่อมต่อหลุด', { status: 0 });
+    xhr.onabort = () => fail('ยกเลิก', { aborted: true });
+    xhr.send(blob);
+  });
+}
+
+async function sendInPieces(file, dir, onProgress, onNote) {
+  const begin = () => postJson('/api/upload/start', {
+    dir, name: file.name, size: file.size, key: [dir, file.name, file.size, file.lastModified].join('|'),
+  });
+  let session = await begin();
+  let offset = session.received;
+  let fails = 0;
+  if (offset) onNote('ส่งต่อจากเดิม');
+  while (offset < file.size) {
+    if (upload.cancelled) break;
+    const end = Math.min(offset + PIECE, file.size);
+    try {
+      const result = await sendPiece(session.id, offset, file.slice(offset, end), n => onProgress(offset + n));
+      offset = result.received;
+      fails = 0;
+    } catch (e) {
+      if (e.aborted || upload.cancelled) break;
+      if (e.status === 401) { location.href = '/'; throw new Error('ต้องใส่ PIN ใหม่'); }
+      if (e.status === 503) throw e; // sharing paused on the PC
+      if (e.status === 409 && e.data && typeof e.data.received === 'number') { offset = e.data.received; continue; }
+      if (e.status === 400) throw e;
+      if (++fails > 20) throw new Error('เน็ตหลุดนาน ส่งไม่ครบ · เลือกไฟล์เดิมส่งอีกครั้ง จะส่งต่อจากเดิม');
+      onNote('หลุด กำลังลองใหม่ (' + fails + ')');
+      await sleep(Math.min(1500 * fails, 15000));
+      try { // ask where the PC is now; a restarted PC app starts the file again
+        session = await begin();
+        offset = session.received;
+      } catch (e2) { if (e2.status === 401) throw e2; }
+    }
+  }
+  if (upload.cancelled) {
+    postJson('/api/upload/cancel', { id: session.id }).catch(() => {});
+    throw new Error('ยกเลิก');
+  }
+  return (await postJson('/api/upload/finish', { id: session.id })).name;
+}
+
+function sendWhole(file, dir, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     upload.xhr = xhr;
@@ -832,19 +894,14 @@ async function startUploads(files, dir) {
   for (let i = 0; i < files.length; i++) {
     const { row, status } = rows[i];
     if (upload.cancelled) { status.textContent = 'ยกเลิก'; status.className = 's err'; continue; }
-    if (GUEST && files[i].size > GUEST_MAX_UPLOAD) {
-      status.textContent = 'ใหญ่เกิน 95 MB ส่งผ่านลิงก์นอกไม่ได้';
-      status.className = 's err';
-      done += files[i].size;
-      continue;
-    }
     status.textContent = '0%';
     row.scrollIntoView({ block: 'nearest' });
     try {
+      let note = '';
       const saved = await sendFile(files[i], dir, loaded => {
-        status.textContent = Math.floor(loaded / (files[i].size || 1) * 100) + '%';
+        status.textContent = Math.floor(loaded / (files[i].size || 1) * 100) + '%' + (note ? ' · ' + note : '');
         $('upTotal').value = (done + loaded) / total * 100;
-      });
+      }, text => { note = text; status.textContent = text; });
       ok++;
       status.textContent = saved === files[i].name ? 'เสร็จ' : 'เสร็จ → ' + saved;
       status.className = 's ok';

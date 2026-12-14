@@ -4,6 +4,7 @@ Needs websocket-client in tests/pylib. Creates and deletes `_demo_flow` in the s
 """
 import base64
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -37,9 +38,10 @@ def check(label, ok, extra=""):
 (demo / "ย่อย").mkdir(parents=True)
 (demo / "หนึ่ง.txt").write_bytes("ไฟล์หนึ่ง".encode())
 (demo / "สอง.txt").write_bytes("ไฟล์สอง".encode())
-uploads = [work / "อัปโหลด ภาษาไทย.txt", work / "photo.bin"]
+uploads = [work / "อัปโหลด ภาษาไทย.txt", work / "photo.bin", work / "วิดีโอ ใหญ่.bin"]
 uploads[0].write_bytes("สวัสดี".encode())
 uploads[1].write_bytes(bytes(range(256)) * 4000)
+uploads[2].write_bytes(os.urandom(20 * 1024 * 1024 + 777))  # > 8 MB: goes up in pieces
 
 proc = subprocess.Popen([CHROME, "--headless=new", "--remote-debugging-port=9334",
                          f"--user-data-dir={work / 'profile'}", "--no-first-run", "--disable-extensions", "about:blank"])
@@ -101,18 +103,18 @@ try:
     root = cdp("DOM.getDocument")["root"]["nodeId"]
     node = cdp("DOM.querySelector", nodeId=root, selector="#pick")["nodeId"]
     cdp("DOM.setFileInputFiles", nodeId=node, files=[str(p) for p in uploads])
-    for _ in range(40):
+    for _ in range(240):
         time.sleep(0.25)
         if (js("document.getElementById('upTitle').textContent") or "").startswith("ส่งครบ"):
             break
     time.sleep(0.6)
     data = cdp("Page.captureScreenshot", format="png")["data"]
     (HERE / "shot_upload.png").write_bytes(base64.b64decode(data))
-    check("upload sheet says done", js("document.getElementById('upTitle').textContent") == "ส่งครบ 2 ไฟล์",
+    check("upload sheet says done", js("document.getElementById('upTitle').textContent") == "ส่งครบ 3 ไฟล์",
           js("document.getElementById('upTitle').textContent"))
     for p in uploads:
         check("uploaded into subfolder: " + p.name, (demo / "ย่อย" / p.name).read_bytes() == p.read_bytes())
-    check("list refreshed after upload", js("document.querySelectorAll('#list .row').length") == 2)
+    check("list refreshed after upload", js("document.querySelectorAll('#list .row').length") == 3)
 
     # ---- single file via the row download icon
     js("[...document.querySelectorAll('.row')].find(r => r.textContent.includes('อัปโหลด')).querySelector('a.more').click()")
@@ -185,7 +187,10 @@ try:
     js("document.getElementById('selDelete').click()")
     time.sleep(0.3)
     js("document.getElementById('askOk').click()")
-    time.sleep(2)
+    for _ in range(30):  # the Recycle Bin can be slow
+        time.sleep(0.25)
+        if not js("[...document.querySelectorAll('.row')].some(r => r.textContent.includes('หนึ่ง'))"):
+            break
     check("deleted from page", not (demo / "หนึ่ง.txt").exists() and not (demo / "สร้างใหม่").exists())
     check("list refreshed after delete",
           not js("[...document.querySelectorAll('.row')].some(r => r.textContent.includes('หนึ่ง'))"))

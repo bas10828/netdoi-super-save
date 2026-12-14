@@ -67,6 +67,7 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Firewall rule present (Private+Domain, this pythonw). Network "Cisco_test" = Private. LAN IPs 192.168.200.26 / 192.168.114.125.
 
 ## Cloudflare quick tunnel (built 2026-12-14)
+- The user is the ONLY person who uses the app; the tunnel "guest" is the user too (2026-12-14). Declined guest-only-folder isolation. Do not propose multi-user / guest permission features.
 - Tray checkbox "เปิดให้คนนอกเข้า (Cloudflare ชั่วคราว)" → `Tunnel.start()`: opens a 2nd listener `127.0.0.1:8766` (`config.json` `tunnel_port` optional, `Server.guest = True`) and runs `cloudflared tunnel --url http://127.0.0.1:8766 --no-autoupdate` (CREATE_NO_WINDOW). URL parsed from stderr (all lines go to the log), then QR (URL + PIN) opens. Tray shows status line, "QR ลิงก์คนนอก + PIN", "copy ลิงก์คนนอก + PIN". Never saved: off after restart. Stopped on exit.
 - Guest = which socket the request came in on (not a header). Guest PIN = random 8 digits per tunnel start (memory only); guest cookie = HMAC(secret, "guest:"+pin), Secure, 1 day. LAN PIN/cookie never work on the tunnel and vice versa; stopping the tunnel ends all guest sessions.
 - Guests: files only. `/capture` and `/api/clips*` → 403; page gets `<body class="guest">` (CSS hides ข้อความ/จอคอม). Login lock is global for guests: 10 wrong PINs → 10 min. Upload > 95 MB refused in the page (Cloudflare 100 MB limit). Pause covers the guest listener.
@@ -74,11 +75,18 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - `tests/e2e5.py` (in-process, no live app needed; `--live` also runs a real tunnel and logs in through it): 34 checks pass 2026-12-14.
 - Tray item "แสดง QR ให้คนข้างนอกเข้า (+ PIN)" always visible; starts the tunnel if off. User tested it for real 2026-12-14: works ("perfect").
 - One-tap link (2026-12-14): `<url>/k/<guest pin>` logs a guest in (wrong PIN counts as a fail), then 303 to `/`. Guest cookie SameSite=Lax so the cookie survives the first redirect when opened from LINE. Tray "copy ลิงก์ส่งให้คนข้างนอก (วางใน LINE ได้)" always visible, starts the tunnel if off, copies a Thai line + link, menu status says copied. QR also encodes the one-tap link. e2e5 = 39 checks pass (live part uses port 8799).
-- Not done: chunked upload for > 100 MB through the tunnel.
+- Auto-off (2026-12-14): `_idle_watch` closes the tunnel after 30 min without any guest request (`config.json` `tunnel_idle_minutes`); menu then says "ปิดเองแล้ว (...)". Status line counts files received from guests ("ได้รับ N ไฟล์").
 - Backup before this: `.bak_20261214` (.pyw + web/).
 - Tests had hard-coded `D:\THEKKBox\...` paths → now relative to the test file (2026-12-14). `tests/pylib` installed on this PC. ui_flow "list refreshed after delete" can fail once on timing (Recycle Bin slow); rerun passes.
 
+## Round 3 (2026-12-14): resumable upload, PIN, crumb row, setup
+- Resumable upload: files > 8 MB go in 8 MB pieces (LAN and tunnel). POST `/api/upload/start` {dir,name,size,key} → {id, received} (same key = same session, resumes; key = dir|name|size|lastModified) → POST `/api/upload/piece?id&offset` (≤16 MB, offset must equal received else 409 {received}) → POST `/api/upload/finish` {id} (409 if short) / `/api/upload/cancel`. Sessions in memory, 24 h; app restart loses them (stale `.upload-*.part` removed at start) → page starts that file again. Page retries 20× with backoff, shows "หลุด กำลังลองใหม่", "ส่งต่อจากเดิม". The 95 MB guest limit in the page is gone. Small files still use the old `/upload`.
+- PIN: tray shows LAN URL + PIN, item "สุ่ม PIN มือถือใหม่ (8 หลัก, ต้อง login ใหม่)" (`update_config()`). New installs get 8 digits. Current PIN unchanged until the user clicks.
+- Crumb row wraps: path on its own line, folder buttons below (390 px).
+- setup.ps1 step 3b: cloudflared via winget (optional, non-fatal, `-NoCloudflared`). Parse-checked in PS 5.1 + 7; winget install path not run (already installed here).
+- Tests: `tests/e2e6.py` (pieces, resume, cancel, guest counter, 8-digit PIN; `--live` = real tunnel idle auto-off) 29 pass. ui_flow now also uploads a 20 MB file through the page (pieces) and waits for the Recycle Bin: 29 pass. e2e2 70, e2e4 41, e2e5 31 (+ live) pass.
+- Backup before round 3: `.bak_20261214b` (.pyw + web/).
+
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).
-- Crumb row is crowded at 390 px since "โฟลเดอร์ใหม่" was added (current folder name gets cut) — offered to rearrange.
 - Video thumbnails: none (no ffmpeg). HEIC: no preview.

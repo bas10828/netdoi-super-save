@@ -3,7 +3,10 @@
 # Windows Firewall (private networks), adds the Startup shortcut and starts the app.
 # Run by double-clicking setup.bat. Safe to run again (it skips what is already done).
 
-param([switch]$NoFirewall)  # -NoFirewall: skip the firewall step (no admin prompt)
+param(
+    [switch]$NoFirewall,    # -NoFirewall: skip the firewall step (no admin prompt)
+    [switch]$NoCloudflared  # -NoCloudflared: skip installing cloudflared (outside link)
+)
 
 $ErrorActionPreference = 'Stop'
 $AppDir = Split-Path $PSScriptRoot -Parent  # scripts\ is one level below the app folder
@@ -106,6 +109,29 @@ try {
             Warn 'set to Private (Settings > Network > Wi-Fi > the network > Private).'
         }
     } catch {}
+
+    # 3b. cloudflared: only for the tray's "outside link" (Cloudflare quick tunnel). Optional.
+    Step 'cloudflared (outside link, optional)'
+    $cfPaths = @("${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe", "$env:ProgramFiles\cloudflared\cloudflared.exe")
+    $cf = Get-Command cloudflared.exe -ErrorAction SilentlyContinue
+    if ($cf) { $cfFound = $cf.Source } else { $cfFound = $cfPaths | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+    if ($cfFound) {
+        Ok $cfFound
+    } elseif ($NoCloudflared) {
+        Warn 'skipped (-NoCloudflared): the outside link in the tray will not work'
+    } else {
+        $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+        if ($winget) {
+            Write-Host '    installing cloudflared with winget (Windows may ask for permission)...'
+            try {
+                & $winget.Source install --id Cloudflare.cloudflared -e --silent `
+                    --accept-package-agreements --accept-source-agreements | Out-Host
+            } catch {}
+            $cfFound = $cfPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
+        }
+        if ($cfFound) { Ok $cfFound }
+        else { Warn 'cloudflared not installed: everything works except the outside link in the tray' }
+    }
 
     # 4. Startup shortcut
     Step 'Start with Windows'

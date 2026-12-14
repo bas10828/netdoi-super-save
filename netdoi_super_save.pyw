@@ -80,6 +80,11 @@ CLOUDFLARED_PATHS = [
     Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "cloudflared" / "cloudflared.exe",
     Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "cloudflared.exe",
 ]
+DEFAULT_TUNNEL_IDLE_MINUTES = 30  # tunnel closes itself after this long without a guest request
+PIN_DIGITS = 8
+# Resumable upload for big files: the page sends pieces, each well under Cloudflare's 100 MB.
+UPLOAD_PIECE_MAX = 16 * CHUNK_SIZE
+UPLOAD_SESSION_SECONDS = 24 * 3600
 TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 KIND_EXTENSIONS = {
@@ -129,6 +134,8 @@ clipboard_lock = threading.Lock()
 clips_lock = threading.Lock()
 tray = None  # pystray.Icon once the tray is running
 guest_fails = [0, 0.0]  # wrong guest PINs, guest login locked until (monotonic)
+uploads_lock = threading.Lock()
+uploads = {}  # upload id -> session dict (resumable upload)
 
 
 def setup_logging():
@@ -148,13 +155,17 @@ def write_text_atomic(path, text):
     os.replace(tmp, path)
 
 
+def new_pin():
+    return "".join(secrets.choice("0123456789") for _ in range(PIN_DIGITS))
+
+
 def load_config():
     config = {}
     if CONFIG_PATH.exists():
         config = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
     changed = False
     defaults = {
-        "pin": lambda: f"{secrets.randbelow(1_000_000):06d}",
+        "pin": new_pin,
         "port": lambda: DEFAULT_PORT,
         "secret": lambda: secrets.token_hex(32),
         "share_dir": lambda: str(DEFAULT_SHARE_DIR),
@@ -205,13 +216,17 @@ def is_paused():
     return bool(Handler.config and Handler.config.get("paused"))
 
 
-def set_paused(paused):
-    """Turn sharing off/on. Stored in config.json so it survives a restart."""
+def update_config(**changes):
     with config_lock:
         config = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
-        config["paused"] = bool(paused)
+        config.update(changes)
         write_text_atomic(CONFIG_PATH, json.dumps(config, indent=2, ensure_ascii=False))
     refresh_config()
+
+
+def set_paused(paused):
+    """Turn sharing off/on. Stored in config.json so it survives a restart."""
+    update_config(paused=bool(paused))
     log.info("sharing %s", "paused" if paused else "resumed")
 
 
@@ -577,6 +592,17 @@ def move_without_overwrite(source, folder, name):
             target = folder / f"{stem} ({number}){suffix}"
 
 
+def expire_uploads():
+    """Forget resumable uploads untouched for a day (call with uploads_lock held)."""
+    now = time.monotonic()
+    for upload_id in [i for i, s in uploads.items() if now - s["touched"] > UPLOAD_SESSION_SECONDS]:
+        session = uploads.pop(upload_id)
+        try:
+            session["part"].unlink(missing_ok=True)
+        except OSError:
+            log.warning("cannot remove %s", session["part"])
+
+
 def remove_stale_parts(root):
     stack = [root]
     while stack:
@@ -822,6 +848,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if self.guest:
+            tunnel.touch()
         try:
             if path in STATIC_FILES:
                 file, content_type = STATIC_FILES[path]
@@ -868,9 +896,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if self.guest:
+            tunnel.touch()
         try:
             if self.sharing_paused():
-                if path == "/upload":
+                if path in ("/upload", "/api/upload/piece"):
                     self.refuse_upload(503, "ปิดการแชร์อยู่ เปิดได้จากไอคอนที่คอม")
                 else:
                     self.paused_reply(path)
@@ -878,6 +908,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.handle_login()
             elif path == "/upload":
                 self.handle_upload()
+            elif path == "/api/upload/piece":
+                self.handle_upload_piece()
             elif not self.is_authorized():
                 self.reply(401, "unauthorized")
             elif self.guest_forbidden(path):
@@ -892,6 +924,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.handle_rename()
             elif path == "/api/mkdir":
                 self.handle_mkdir()
+            elif path == "/api/upload/start":
+                self.handle_upload_start()
+            elif path == "/api/upload/finish":
+                self.handle_upload_finish()
+            elif path == "/api/upload/cancel":
+                self.handle_upload_cancel()
             elif path == "/api/clips":
                 self.handle_clip_send()
             elif path == "/api/clips/pull":
@@ -1335,6 +1373,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def refuse_upload(self, status, message):
         self.reply(status, message)
+        self.drain_body()
+
+    def drain_body(self):
         # Drain a limited part of the body so the browser can read the reply.
         try:
             left = min(int(self.headers.get("Content-Length", "0")), 32 * CHUNK_SIZE)
@@ -1393,9 +1434,149 @@ class Handler(BaseHTTPRequestHandler):
                 part.unlink(missing_ok=True)
             except OSError:
                 log.warning("cannot remove %s", part)
+        self.received(saved, length)
+        self.reply(200, saved.name)
+
+    def received(self, saved, length):
         log.info("received %r (%d bytes) from %s", str(saved.relative_to(self.share_dir)), length,
                  self.client_ip())
-        self.reply(200, saved.name)
+        if self.guest:
+            tunnel.count_received()
+
+    # ---- resumable upload (big files): start -> piece... -> finish
+
+    def upload_session(self, upload_id):
+        with uploads_lock:
+            expire_uploads()
+            return uploads.get(upload_id)
+
+    def handle_upload_start(self):
+        request = self.read_json()
+        if request is None:
+            return
+        name = safe_name(str(request.get("name", "")))
+        folder = resolve_rel(self.share_dir, str(request.get("dir", "")), "dir")
+        size = request.get("size")
+        key = str(request.get("key", ""))[:600]
+        if name is None or not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            self.reply_json({"error": "ชื่อไฟล์หรือข้อมูลไม่ถูกต้อง"}, 400)
+            return
+        if folder is None:
+            self.reply_json({"error": "ไม่พบโฟลเดอร์ปลายทาง"}, 404)
+            return
+        with uploads_lock:
+            expire_uploads()
+            # Same file again (page reloaded, connection dropped): carry on where it stopped.
+            for upload_id, session in uploads.items():
+                if key and (session["key"], session["folder"], session["name"], session["size"]) == (key, folder, name, size):
+                    try:
+                        received = session["part"].stat().st_size
+                    except OSError:
+                        break
+                    session["touched"] = time.monotonic()
+                    self.reply_json({"id": upload_id, "received": received})
+                    return
+            try:
+                if size > shutil.disk_usage(folder).free:
+                    self.reply_json({"error": "พื้นที่ในคอมไม่พอ"}, 507)
+                    return
+                upload_id = secrets.token_hex(16)
+                part = folder / f"{PART_PREFIX}{upload_id}{PART_SUFFIX}"
+                part.open("xb").close()
+            except OSError:
+                log.exception("cannot start upload %r", name)
+                self.reply_json({"error": "บันทึกไฟล์ในคอมไม่สำเร็จ"}, 500)
+                return
+            uploads[upload_id] = {"key": key, "folder": folder, "name": name, "size": size, "part": part,
+                                  "touched": time.monotonic(), "lock": threading.Lock()}
+        self.reply_json({"id": upload_id, "received": 0})
+
+    def refuse_piece(self, status, data):
+        self.reply_json(data, status)
+        self.drain_body()
+
+    def handle_upload_piece(self):
+        if not self.is_authorized():
+            self.refuse_upload(401, "unauthorized")
+            return
+        query = self.query()
+        session = self.upload_session(query.get("id", ""))
+        try:
+            offset = int(query.get("offset", ""))
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            offset = length = -1
+        if session is None:
+            self.refuse_piece(404, {"error": "การส่งนี้หมดอายุแล้ว"})
+            return
+        if offset < 0 or not 0 < length <= UPLOAD_PIECE_MAX or offset + length > session["size"]:
+            self.refuse_piece(400, {"error": "ข้อมูลไม่ถูกต้อง"})
+            return
+        if not session["lock"].acquire(timeout=30):
+            self.refuse_piece(409, {"error": "กำลังส่งท่อนอื่นอยู่", "received": offset})
+            return
+        try:
+            part = session["part"]
+            received = part.stat().st_size
+            if offset != received:
+                self.refuse_piece(409, {"error": "ตำแหน่งไม่ตรง", "received": received})
+                return
+            with part.open("r+b") as out:
+                out.seek(offset)
+                left = length
+                while left > 0:
+                    chunk = self.rfile.read(min(left, CHUNK_SIZE))
+                    if not chunk:
+                        raise ConnectionError("client disconnected")
+                    out.write(chunk)  # a cut-off piece keeps what arrived; the page resumes from there
+                    left -= len(chunk)
+            session["touched"] = time.monotonic()
+        except ConnectionError:
+            return
+        except OSError:
+            log.exception("upload piece failed: %r", session["name"])
+            self.reply_json({"error": "บันทึกไฟล์ในคอมไม่สำเร็จ"}, 500)
+            return
+        finally:
+            session["lock"].release()
+        self.reply_json({"received": offset + length})
+
+    def handle_upload_finish(self):
+        request = self.read_json()
+        if request is None:
+            return
+        upload_id = str(request.get("id", ""))
+        session = self.upload_session(upload_id)
+        if session is None:
+            self.reply_json({"error": "การส่งนี้หมดอายุแล้ว"}, 404)
+            return
+        with session["lock"]:
+            try:
+                received = session["part"].stat().st_size
+                if received != session["size"]:
+                    self.reply_json({"error": "ไฟล์ยังมาไม่ครบ", "received": received}, 409)
+                    return
+                saved = move_without_overwrite(session["part"], session["folder"], session["name"])
+            except OSError:
+                log.exception("cannot finish upload %r", session["name"])
+                self.reply_json({"error": "บันทึกไฟล์ในคอมไม่สำเร็จ"}, 500)
+                return
+            with uploads_lock:
+                uploads.pop(upload_id, None)
+        self.received(saved, session["size"])
+        self.reply_json({"name": saved.name})
+
+    def handle_upload_cancel(self):
+        request = self.read_json()
+        if request is None:
+            return
+        with uploads_lock:
+            session = uploads.pop(str(request.get("id", "")), None)
+        if session:
+            with session["lock"]:
+                session["part"].unlink(missing_ok=True)
+            log.info("upload cancelled: %r", session["name"])
+        self.reply_json({"ok": True})
 
 
 class Server(ThreadingHTTPServer):
@@ -1434,6 +1615,31 @@ class Tunnel:
         self.status = "off"  # off / starting / on / error
         self.error = ""
         self.note = ""
+        self.last_seen = 0.0
+        self.received = 0
+
+    def touch(self):
+        self.last_seen = time.monotonic()
+
+    def count_received(self):
+        self.received += 1
+        update_tray()
+
+    @staticmethod
+    def idle_minutes():
+        try:
+            return max(1, int(Handler.config.get("tunnel_idle_minutes") or DEFAULT_TUNNEL_IDLE_MINUTES))
+        except (TypeError, ValueError):
+            return DEFAULT_TUNNEL_IDLE_MINUTES
+
+    def _idle_watch(self, proc):
+        while self.proc is proc:
+            time.sleep(20)
+            if self.proc is proc and time.monotonic() - self.last_seen > self.idle_minutes() * 60:
+                minutes = self.idle_minutes()
+                log.info("tunnel idle for %s min, closing", minutes)
+                self.stop(f"ปิดเองแล้ว (ไม่มีคนใช้ {minutes} นาที)")
+                return
 
     @property
     def link(self):
@@ -1472,6 +1678,8 @@ class Tunnel:
             self.url = None
             self.error = ""
             self.note = ""
+            self.received = 0
+            self.touch()
             with fail_lock:
                 guest_fails[:] = [0, 0.0]
             try:
@@ -1487,6 +1695,7 @@ class Tunnel:
             self.status = "starting"
             log.info("tunnel starting (guest port %s)", port)
             threading.Thread(target=self._watch, args=(self.proc, on_url), daemon=True).start()
+            threading.Thread(target=self._idle_watch, args=(self.proc,), daemon=True).start()
 
     def _watch(self, proc, on_url):
         # cloudflared prints the URL (and every error) on stderr; read it until it exits.
@@ -1514,7 +1723,7 @@ class Tunnel:
                 self._fail("tunnel หลุด กดเปิดใหม่")
         update_tray()
 
-    def stop(self):
+    def stop(self, note=""):
         with self.lock:
             proc, self.proc = self.proc, None
             if proc:
@@ -1529,6 +1738,7 @@ class Tunnel:
             self.status = "off"
             self.url = None
             self.error = ""
+            self.note = note
         update_tray()
 
     def _close_server(self):
@@ -1548,10 +1758,14 @@ class Tunnel:
         if self.status == "starting":
             return "คนนอก: กำลังเปิด tunnel..."
         if self.status == "on":
-            return f"คนนอก: {self.note or self.url}  PIN {self.pin}"
+            parts = ["คนนอก: เปิดอยู่"]
+            if self.received:
+                parts.append(f"ได้รับ {self.received} ไฟล์")
+            parts.append(self.note or f"ปิดเองถ้าไม่มีคนใช้ {self.idle_minutes()} นาที")
+            return " · ".join(parts)
         if self.status == "error":
             return f"คนนอก: {self.error}"
-        return "คนนอก: ปิดอยู่"
+        return f"คนนอก: {self.note}" if self.note else "คนนอก: ปิดอยู่"
 
 
 tunnel = Tunnel()
@@ -1633,6 +1847,14 @@ def main():
         tunnel.stop()
         icon.stop()
 
+    def change_pin():
+        try:
+            update_config(pin=new_pin())
+        except (OSError, ValueError):
+            log.exception("cannot change PIN")
+            return
+        log.info("new phone PIN from tray")  # shown in the tray menu
+
     def open_tunnel_qr():
         if tunnel.url:
             try:
@@ -1706,7 +1928,9 @@ def main():
         pystray.MenuItem("ส่งข้อความที่ copy ไว้ไปโทรศัพท์", lambda: push_clipboard()),
         pystray.MenuItem("เปิด folder แชร์", lambda: os.startfile(Handler.share_dir), default=True),
         pystray.MenuItem("หยุดแชร์ชั่วคราว", lambda: toggle_pause(), checked=lambda _: is_paused()),
-        pystray.MenuItem(lambda _: f"http://{lan_ip()}:{config['port']}", None, enabled=False),
+        pystray.MenuItem(lambda _: f"http://{lan_ip()}:{config['port']}   PIN {Handler.config['pin']}", None,
+                         enabled=False),
+        pystray.MenuItem("สุ่ม PIN มือถือใหม่ (8 หลัก, ต้อง login ใหม่)", lambda: change_pin()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("เปิดให้คนนอกเข้า (Cloudflare ชั่วคราว)", lambda: toggle_tunnel(),
                          checked=lambda _: tunnel.running),
