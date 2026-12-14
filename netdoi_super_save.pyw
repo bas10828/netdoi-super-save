@@ -1896,6 +1896,8 @@ class Updater:
         self.lock = threading.Lock()
         self.version = ""
         self.behind = 0
+        self.ahead = 0
+        self.edited = []  # tracked files changed on this machine
         self.subjects = []
         self.status = ""  # menu text after the version
 
@@ -1927,23 +1929,38 @@ class Updater:
                 self.git("fetch", "--quiet", UPDATE_REMOTE, UPDATE_BRANCH)
                 upstream = f"{UPDATE_REMOTE}/{UPDATE_BRANCH}"
                 self.behind = int(self.git("rev-list", "--count", f"HEAD..{upstream}"))
-                ahead = int(self.git("rev-list", "--count", f"{upstream}..HEAD"))
+                ahead = self.ahead = int(self.git("rev-list", "--count", f"{upstream}..HEAD"))
                 dirty = self.git("status", "--porcelain", "--untracked-files=no")
+                # "XY path" lines; the output is stripped, so the first line may have lost a space.
+                self.edited = [line.strip().split(" ", 1)[-1].strip() for line in dirty.splitlines() if line.strip()]
                 self.subjects = self.git("log", "--format=%s", f"HEAD..{upstream}").splitlines()
             except (UpdateError, ValueError) as e:
                 self.status = f"เช็คเวอร์ชันไม่ได้: {e}"
                 return False
             finally:
                 update_tray()
-            if ahead or dirty:
-                # A machine with its own work (the dev PC): never move it under the developer.
-                self.status = "เครื่องนี้มีงานที่ยังไม่ push (ไม่อัปเดตให้)"
+            if ahead:
+                # The dev PC has its own commits: never move it under the developer.
+                self.status = f"เครื่องนี้มีงาน {ahead} commit ที่ยังไม่ push (ไม่อัปเดตให้)"
+            elif dirty and self.behind:
+                self.status = f"มีไฟล์ถูกแก้ในเครื่องนี้ {len(self.edited)} ไฟล์ (กดอัปเดตเพื่อเลือก)"
             elif self.behind:
                 self.status = f"มีเวอร์ชันใหม่ {self.behind} รายการ"
             else:
                 self.status = "ล่าสุดแล้ว"
             update_tray()
             return bool(self.behind) and not ahead and not dirty
+
+    def stash_edits(self):
+        """Put this machine's edits to tracked files aside (git stash) so an update can go ahead.
+
+        Nothing is lost: `git stash list` / `git stash pop` brings them back.
+        """
+        with self.lock:
+            self.git("-c", "user.name=Netdoi super Save", "-c", "user.email=netdoi@localhost",
+                     "stash", "push", "-m", "netdoi auto-stash before update " + time.strftime("%Y-%m-%d %H:%M"))
+            log.info("stashed local edits: %s", ", ".join(self.edited))
+            self.edited = []
 
     def apply(self, python_exe=None):
         """Fast-forward to the fetched version; undo it if the result would not start."""
@@ -2104,9 +2121,31 @@ def main():
         if not updater.check():
             if updater.status == "ล่าสุดแล้ว":
                 show_info(f"เป็นเวอร์ชันล่าสุดแล้ว ({updater.version})\nไม่ต้องอัปเดต", title)
-            elif "ยังไม่ push" in updater.status:
-                show_info(f"เครื่องนี้มีงานที่แก้ไว้แต่ยังไม่ push ขึ้น GitHub ({updater.version})\n"
-                          "ไม่อัปเดตให้ กันงานในเครื่องนี้หาย", title)
+            elif updater.ahead:
+                show_info(f"เครื่องนี้มีงาน {updater.ahead} commit ที่ยังไม่ push ขึ้น GitHub ({updater.version})\n"
+                          "ไม่อัปเดตให้ กันงานในเครื่องนี้หาย\n\n"
+                          "ถ้าเป็นเครื่องที่ใช้แก้โค้ด: push ขึ้น GitHub ก่อน แล้วเครื่องนี้จะเป็นตัวล่าสุดเอง\n"
+                          "(เครื่องที่ใช้แก้โค้ดไม่ต้องกดปุ่มนี้)", title)
+            elif updater.edited and updater.behind:
+                files = "\n".join("• " + name for name in updater.edited[:8])
+                news = "\n".join("• " + line for line in updater.subjects[:8])
+                text = (f"มีเวอร์ชันใหม่ {updater.behind} รายการ:\n{news}\n\n"
+                        f"แต่ไฟล์ของโปรแกรมในเครื่องนี้ถูกแก้ไว้ {len(updater.edited)} ไฟล์:\n{files}\n\n"
+                        "เก็บไฟล์ที่แก้ไว้เป็นสำรอง (git stash กู้คืนได้) แล้วอัปเดตเลยไหม?\n"
+                        "โปรแกรมจะเริ่มใหม่เอง ลิงก์คนนอกจะปิด ไฟล์ที่กำลังส่งต้องส่งใหม่")
+                if not ask_yes_no(text, title):
+                    return
+                try:
+                    updater.stash_edits()
+                    if not updater.check():
+                        show_error(f"{updater.status}\n\nโปรแกรมยังใช้ตัวเดิมได้ตามปกติ", title)
+                        return
+                    updater.apply()
+                except UpdateError as e:
+                    show_error(f"อัปเดตไม่สำเร็จ: {e}\n\nโปรแกรมยังใช้ตัวเดิมได้ตามปกติ\n(ดูรายละเอียดได้ใน tray > ดู log)", title)
+                    return
+                restart_app(updated=True)
+                return
             else:
                 show_error(f"{updater.status}\n\nเช็คว่าคอมต่อเน็ตอยู่ แล้วกดใหม่\n"
                            "(ดูรายละเอียดได้ใน tray > ดู log)", title)
