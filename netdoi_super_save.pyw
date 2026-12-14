@@ -95,6 +95,8 @@ GIT_PATHS = [
     Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Git" / "cmd" / "git.exe",
     Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Git" / "cmd" / "git.exe",
 ]
+TUNNEL_ATTEMPTS = 3  # Cloudflare sometimes refuses a new quick tunnel for a moment; try again
+TUNNEL_START_SECONDS = 45  # no URL by then: give up and say why
 TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 KIND_EXTENSIONS = {
@@ -1617,7 +1619,33 @@ def find_cloudflared():
     for path in CLOUDFLARED_PATHS:
         if path.is_file():
             return str(path)
+    # winget may install it under its own package folder, and pythonw started before the
+    # install still has the old PATH.
+    packages = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+    for path in sorted(packages.glob("Cloudflare.cloudflared*/**/cloudflared*.exe")):
+        return str(path)
     return None
+
+
+def show_error(text, title="Netdoi super Save"):
+    """Error box on the PC, in its own thread so the caller never waits for the click."""
+    MB_ICONWARNING, MB_TOPMOST, MB_SETFOREGROUND = 0x30, 0x40000, 0x10000
+    threading.Thread(target=ctypes.windll.user32.MessageBoxW,
+                     args=(None, text, title, MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND),
+                     daemon=True).start()
+
+
+TUNNEL_HELP = {
+    "missing": "ยังไม่ได้ติดตั้ง cloudflared ในเครื่องนี้\n\nแก้: ดับเบิลคลิก setup.bat ในโฟลเดอร์โปรแกรม\n"
+               "(หรือเปิด cmd พิมพ์: winget install Cloudflare.cloudflared)\nแล้วกดเปิดใหม่",
+    "port": "พอร์ตสำหรับคนนอกถูกโปรแกรมอื่นใช้อยู่\n\nแก้: ปิดโปรแกรมนี้แล้วเปิดใหม่ "
+            "หรือใส่ \"tunnel_port\": 8767 ใน config.json",
+    "timeout": "ต่อ Cloudflare ไม่ได้ภายใน 45 วินาที\n\nสาเหตุที่เจอบ่อย:\n"
+               "- เน็ตของคอมนี้ออกเน็ตไม่ได้ / ช้า\n- เน็ตองค์กรหรือ firewall บล็อก Cloudflare\n"
+               "- โปรแกรม antivirus บล็อก cloudflared.exe\n\nลองกดเปิดใหม่อีกครั้ง",
+    "exit": "cloudflared หยุดทำงาน\n\nสาเหตุที่เจอบ่อย:\n- เน็ตหลุด หรือ Cloudflare มีปัญหาชั่วคราว\n"
+            "- เน็ตองค์กรหรือ firewall บล็อก Cloudflare\n\nลองกดเปิดใหม่อีกครั้ง",
+}
 
 
 class Tunnel:
@@ -1638,6 +1666,7 @@ class Tunnel:
         self.last_seen = 0.0
         self.received = 0
         self.active = 0  # guest requests in progress
+        self.exe, self.port, self.attempt = None, None, 0
         self.active_lock = threading.Lock()
 
     def touch(self):
@@ -1697,14 +1726,14 @@ class Tunnel:
                 return
             exe = find_cloudflared()
             if not exe:
-                self._fail("ไม่พบ cloudflared (ติดตั้ง: winget install Cloudflare.cloudflared)")
+                self._fail("ไม่พบ cloudflared (ดับเบิลคลิก setup.bat)", "missing")
                 return
             port = int(Handler.config.get("tunnel_port") or DEFAULT_GUEST_PORT)
             try:
                 server = Server(("127.0.0.1", port), Handler)
             except OSError:
                 log.exception("cannot open guest port %s", port)
-                self._fail(f"เปิดพอร์ต {port} ไม่ได้")
+                self._fail(f"เปิดพอร์ต {port} ไม่ได้", "port")
                 return
             server.guest = True
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1717,27 +1746,37 @@ class Tunnel:
             self.touch()
             with fail_lock:
                 guest_fails[:] = [0, 0.0]
-            try:
-                self.proc = subprocess.Popen(
-                    [exe, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                    creationflags=subprocess.CREATE_NO_WINDOW)
-            except OSError:
-                log.exception("cannot run cloudflared")
-                self._close_server()
-                self._fail("เปิด cloudflared ไม่ได้")
-                return
+            self.exe, self.port, self.attempt = exe, port, 1
             self.status = "starting"
             log.info("tunnel starting (guest port %s)", port)
-            threading.Thread(target=self._watch, args=(self.proc, on_url), daemon=True).start()
-            threading.Thread(target=self._idle_watch, args=(self.proc,), daemon=True).start()
+            self._launch(on_url)
+
+    def _launch(self, on_url):
+        """Run cloudflared (call with self.lock held)."""
+        try:
+            self.proc = subprocess.Popen(
+                [self.exe, "tunnel", "--url", f"http://127.0.0.1:{self.port}", "--no-autoupdate"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError as e:
+            log.exception("cannot run cloudflared")
+            self.proc = None
+            self._close_server()
+            self._fail("เปิด cloudflared ไม่ได้", "exit", f"{self.exe}: {e}")
+            return
+        threading.Thread(target=self._watch, args=(self.proc, on_url), daemon=True).start()
+        threading.Thread(target=self._idle_watch, args=(self.proc,), daemon=True).start()
 
     def _watch(self, proc, on_url):
         # cloudflared prints the URL (and every error) on stderr; read it until it exits.
+        threading.Thread(target=self._start_timeout, args=(proc,), daemon=True).start()
+        last_error = ""
         for raw in proc.stderr:
             line = raw.decode("utf-8", "replace").rstrip()
             if line:
                 log.info("cloudflared: %s", line)
+            if " ERR " in line or "failed" in line.lower():
+                last_error = re.sub(r"^\S+Z\s+ERR\s+", "", line)[:300]
             match = TUNNEL_URL_RE.search(line)
             if match and self.proc is proc and not self.url:
                 self.url = match.group(0)
@@ -1750,12 +1789,38 @@ class Tunnel:
                     except Exception:
                         log.exception("tunnel callback failed")
         code = proc.wait()
+        retry = False
         with self.lock:
             if self.proc is proc:  # died by itself, not stopped from the tray
                 log.warning("cloudflared exited (code %s)", code)
-                self.proc = None
-                self._close_server()
-                self._fail("tunnel หลุด กดเปิดใหม่")
+                if not self.url and self.attempt < TUNNEL_ATTEMPTS:
+                    retry = True
+                else:
+                    self.proc = None
+                    self._close_server()
+                    self._fail("tunnel หลุด กดเปิดใหม่" if self.url else "เปิด tunnel ไม่ได้", "exit",
+                               last_error or f"exit code {code}")
+        if retry:
+            update_tray()
+            time.sleep(3)
+            with self.lock:
+                if self.proc is proc:  # not stopped from the tray meanwhile
+                    self.attempt += 1
+                    log.info("retrying cloudflared (attempt %s)", self.attempt)
+                    self._launch(on_url)
+        update_tray()
+
+    def _start_timeout(self, proc):
+        time.sleep(TUNNEL_START_SECONDS)
+        with self.lock:
+            if self.proc is not proc or self.url:
+                return
+            self.proc = None
+        log.warning("no tunnel URL after %s s", TUNNEL_START_SECONDS)
+        proc.kill()
+        with self.lock:
+            self._close_server()
+            self._fail("ต่อ Cloudflare ไม่ได้", "timeout")
         update_tray()
 
     def stop(self, note=""):
@@ -1783,15 +1848,20 @@ class Tunnel:
             server.shutdown()
             server.server_close()
 
-    def _fail(self, message):
+    def _fail(self, message, help_key=None, detail=""):
         self.status = "error"
         self.error = message
         self.url = None
-        log.warning("tunnel: %s", message)
+        log.warning("tunnel: %s %s", message, detail)
+        if help_key:
+            text = "เปิดให้คนนอกเข้าไม่ได้\n\n" + TUNNEL_HELP[help_key]
+            if detail:
+                text += f"\n\nรายละเอียด: {detail}"
+            show_error(text + "\n\n(ดูทั้งหมดได้ใน tray > ดู log)", "เปิดให้คนนอกเข้าไม่ได้")
 
     def menu_text(self):
         if self.status == "starting":
-            return "คนนอก: กำลังเปิด tunnel..."
+            return "คนนอก: กำลังเปิด tunnel..." + (f" (ลองครั้งที่ {self.attempt})" if self.attempt > 1 else "")
         if self.status == "on":
             parts = ["คนนอก: เปิดอยู่"]
             if self.received:
@@ -2138,6 +2208,7 @@ def main():
         pystray.MenuItem("copy ลิงก์ส่งให้คนข้างนอก (วางใน LINE ได้)", lambda: copy_tunnel()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("ดู/แก้ตั้งค่า (config.json)", lambda: open_config()),
+        pystray.MenuItem("ดู log (หาสาเหตุ error)", lambda: subprocess.Popen(["notepad.exe", str(LOG_PATH)])),
         pystray.MenuItem(lambda _: updater.menu_text(), None, enabled=False),
         pystray.MenuItem("อัปเดตโปรแกรม (เช็คจาก GitHub)",
                          lambda: threading.Thread(target=update_now, daemon=True).start()),

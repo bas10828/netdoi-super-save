@@ -97,6 +97,12 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Each other PC needs this version once by hand: `git pull` in the app folder, then setup.bat (restarts the app). Updates only change the app folder; setup.ps1 changes (firewall, shortcut, cloudflared) don't re-run.
 - `tests/e2e7.py` (temp bare "GitHub" + clones; ff, dev-machine refusals, syntax-error rollback, pip install + pip-failure rollback, no-.git message, real restart on port 8777): 18 pass. Backup `.bak_20261214c`.
 
+## Tunnel errors (2026-12-14)
+- User: on another PC "open to outside" did not work, and asked for visible errors. Unknown cause there (not seen). Seen here twice: cloudflared exits at start with `failed to parse quick Tunnel ID: invalid UUID length: 0` (Cloudflare side, transient).
+- Now: cloudflared exiting before a URL is retried automatically (3 attempts, 3 s apart, menu "ลองครั้งที่ N"); a start with no URL after 45 s is killed. Every final failure pops a topmost MessageBox (`show_error`, own thread) with cause + fix (`TUNNEL_HELP`: missing → setup.bat / winget; port in use; timeout → network/firewall/antivirus; exit → cloudflared's last ERR line). Tray "ดู log (หาสาเหตุ error)" opens the log in Notepad.
+- `find_cloudflared()` also searches `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Cloudflare.cloudflared*` (winget install location; pythonw keeps its old PATH).
+- `tests/e2e8.py` (fake cloudflared .bat: missing / failing / flaky-then-ok / hanging, + real start after error): 16 pass. Backup `.bak_20261214d`.
+
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).
 - Video thumbnails: none (no ffmpeg). HEIC: no preview.
