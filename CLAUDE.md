@@ -130,6 +130,13 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - User decision 2026-12-14: **the Dell PC is the TEST machine** — it only receives releases via the tray button; the user will not commit/push from it again. "This PC" is the only dev machine. (Safety kept anyway: the updater refuses any machine whose HEAD has commits on no remote, besides the `dev_machine` flag.) Test new releases on Dell before relying on them elsewhere.
 - `tests/e2e8.py` (fake cloudflared .bat: missing / failing / flaky-then-ok / hanging, + real start after error): 16 pass. Backup `.bak_20261214d`.
 
+## Status (end of session 2026-12-14)
+- **v1.0.0 released** (annotated tag on `de759d6`, Thai notes) and pushed with main `27990de` (user: "ได้"). This PC reads "เวอร์ชัน v1.0.0 · เครื่องพัฒนา".
+- Dell: not yet on v1.0.0. Told the user to open Claude there and say: "git pull แล้วทำตาม Message to Claude on Dell ใน CLAUDE.md" (or press the tray button). Wait for ISSUES.md reports.
+- Next session on this PC: `git pull` → read ISSUES.md → fix → ask → tag next release (v1.0.1 fix / v1.1.0 feature).
+- Ideas not chosen yet: video thumbnails (ffmpeg), HEIC preview, auto-clean old share files. User still has the old 6-digit phone PIN (tray button makes an 8-digit one).
+- Backups `*.bak_20261214*` + `web.bak_20261214*` can be deleted once v1.0.0 has run fine for a while (gitignored).
+
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).
 - Video thumbnails: none (no ffmpeg). HEIC: no preview.
