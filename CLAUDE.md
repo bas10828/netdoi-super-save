@@ -88,6 +88,15 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Backup before round 3: `.bak_20261214b` (.pyw + web/).
 - Pushed to GitHub 2026-12-14 (up to `9b8aa1e`, user said "push เลย"). Still ask before each future push.
 
+## Self-update button (2026-12-14)
+- User runs the app on several PCs; ALL are `git clone`s of the GitHub repo (user confirmed). Update = git only, no zip path.
+- Tray: line "เวอร์ชัน <sha> · <status>" + "อัปเดตโปรแกรม (เช็คจาก GitHub)". Click → `Updater.check()` (git fetch origin main, behind/ahead/dirty, commit subjects) → MessageBoxW yes/no listing the new commit subjects (+ warns tunnel closes, uploads restart) → `apply()` = `git merge --ff-only origin/main`, `compile()` the new .pyw, pip install if requirements.txt changed (python.exe next to pythonw); any failure → `git reset --hard <old>` and menu says "อัปเดตไม่สำเร็จ ใช้ตัวเดิมต่อ". Then `restart_app()`: stop tunnel, close LAN server (frees port), start detached pythonw of the script, `tray.stop()`.
+- Refuses on a machine with local commits or edited tracked files (this dev PC): "เครื่องนี้มีงานที่ยังไม่ push". Untracked files are fine and kept. Background check 30 s after start then every 6 h (git fetch only, no GitHub API).
+- git found via PATH or `C:\Program Files\Git\cmd\git.exe`; all git runs hidden, errors to log + menu.
+- Commit subjects are what the other PCs see in the dialog → write clear (ideally Thai-friendly) commit subjects.
+- Each other PC needs this version once by hand: `git pull` in the app folder, then setup.bat (restarts the app). Updates only change the app folder; setup.ps1 changes (firewall, shortcut, cloudflared) don't re-run.
+- `tests/e2e7.py` (temp bare "GitHub" + clones; ff, dev-machine refusals, syntax-error rollback, pip install + pip-failure rollback, no-.git message, real restart on port 8777): 18 pass. Backup `.bak_20261214c`.
+
 ## Open
 - Not yet tested on the real Android phone over Wi-Fi (a phone at 192.168.114.113 did send text at 11:31, so LAN access works).
 - Video thumbnails: none (no ffmpeg). HEIC: no preview.

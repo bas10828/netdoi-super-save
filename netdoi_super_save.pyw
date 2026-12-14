@@ -86,6 +86,15 @@ PIN_DIGITS = 8
 # Resumable upload for big files: the page sends pieces, each well under Cloudflare's 100 MB.
 UPLOAD_PIECE_MAX = 16 * CHUNK_SIZE
 UPLOAD_SESSION_SECONDS = 24 * 3600
+# Self-update from GitHub: every machine is a git clone of the public repo.
+UPDATE_REMOTE = "origin"
+UPDATE_BRANCH = "main"
+UPDATE_CHECK_SECONDS = 6 * 3600
+GIT_PATHS = [
+    Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "cmd" / "git.exe",
+    Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Git" / "cmd" / "git.exe",
+    Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Git" / "cmd" / "git.exe",
+]
 TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 KIND_EXTENSIONS = {
@@ -1797,6 +1806,142 @@ class Tunnel:
 tunnel = Tunnel()
 
 
+class UpdateError(Exception):
+    pass
+
+
+class Updater:
+    """Check GitHub for a newer version and fast-forward this git clone to it.
+
+    Refuses when the clone has local commits or edited tracked files (a dev machine), and
+    rolls back when the new version does not compile or its packages do not install.
+    """
+
+    def __init__(self, app_dir):
+        self.app_dir = Path(app_dir)
+        self.lock = threading.Lock()
+        self.version = ""
+        self.behind = 0
+        self.subjects = []
+        self.status = ""  # menu text after the version
+
+    def git(self, *args, timeout=120):
+        exe = shutil.which("git") or next((str(p) for p in GIT_PATHS if p.is_file()), None)
+        if not exe:
+            raise UpdateError("ไม่พบ git ในเครื่องนี้")
+        if not (self.app_dir / ".git").exists():
+            raise UpdateError("โฟลเดอร์โปรแกรมไม่ใช่ git clone")
+        try:
+            done = subprocess.run([exe, *args], cwd=self.app_dir, capture_output=True, timeout=timeout,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise UpdateError(f"git {args[0]}: {e}") from e
+        out = done.stdout.decode("utf-8", "replace").strip()
+        if done.returncode:
+            err = done.stderr.decode("utf-8", "replace").strip()
+            log.warning("git %s failed: %s", " ".join(args), err)
+            raise UpdateError(f"git {args[0]}: {err.splitlines()[-1] if err else done.returncode}")
+        return out
+
+    def check(self):
+        """Fetch and work out what is new. Returns True when an update can be applied."""
+        with self.lock:
+            self.status = "กำลังเช็คเวอร์ชันใหม่..."
+            update_tray()
+            try:
+                self.version = self.git("rev-parse", "--short", "HEAD")
+                self.git("fetch", "--quiet", UPDATE_REMOTE, UPDATE_BRANCH)
+                upstream = f"{UPDATE_REMOTE}/{UPDATE_BRANCH}"
+                self.behind = int(self.git("rev-list", "--count", f"HEAD..{upstream}"))
+                ahead = int(self.git("rev-list", "--count", f"{upstream}..HEAD"))
+                dirty = self.git("status", "--porcelain", "--untracked-files=no")
+                self.subjects = self.git("log", "--format=%s", f"HEAD..{upstream}").splitlines()
+            except (UpdateError, ValueError) as e:
+                self.status = f"เช็คเวอร์ชันไม่ได้: {e}"
+                return False
+            finally:
+                update_tray()
+            if ahead or dirty:
+                # A machine with its own work (the dev PC): never move it under the developer.
+                self.status = "เครื่องนี้มีงานที่ยังไม่ push (ไม่อัปเดตให้)"
+            elif self.behind:
+                self.status = f"มีเวอร์ชันใหม่ {self.behind} รายการ"
+            else:
+                self.status = "ล่าสุดแล้ว"
+            update_tray()
+            return bool(self.behind) and not ahead and not dirty
+
+    def apply(self, python_exe=None):
+        """Fast-forward to the fetched version; undo it if the result would not start."""
+        with self.lock:
+            self.status = "กำลังอัปเดต..."
+            update_tray()
+            requirements = self.app_dir / "requirements.txt"
+            try:
+                old = self.git("rev-parse", "HEAD")
+                old_requirements = requirements.read_bytes() if requirements.exists() else b""
+                self.git("merge", "--ff-only", "--quiet", f"{UPDATE_REMOTE}/{UPDATE_BRANCH}")
+            except (UpdateError, OSError) as e:
+                self.status = f"อัปเดตไม่สำเร็จ: {e}"
+                update_tray()
+                raise UpdateError(self.status) from e
+            try:
+                script = self.app_dir / "netdoi_super_save.pyw"
+                compile(script.read_text(encoding="utf-8"), str(script), "exec")
+                if requirements.exists() and requirements.read_bytes() != old_requirements:
+                    self.install_requirements(python_exe)
+            except Exception as e:
+                log.exception("update failed, rolling back to %s", old[:7])
+                self.git("reset", "--hard", "--quiet", old)
+                self.status = f"อัปเดตไม่สำเร็จ ใช้ตัวเดิมต่อ ({type(e).__name__})"
+                update_tray()
+                raise UpdateError(self.status) from e
+            self.version = self.git("rev-parse", "--short", "HEAD")
+            self.behind, self.subjects = 0, []
+            self.status = "อัปเดตแล้ว กำลังเริ่มใหม่..."
+            log.info("updated %s -> %s", old[:7], self.version)
+            update_tray()
+
+    def install_requirements(self, python_exe=None):
+        python = python_exe or str(Path(sys.executable).with_name("python.exe"))
+        done = subprocess.run([python, "-m", "pip", "install", "--disable-pip-version-check", "-r",
+                               str(self.app_dir / "requirements.txt")],
+                              capture_output=True, timeout=900, creationflags=subprocess.CREATE_NO_WINDOW)
+        if done.returncode:
+            log.warning("pip failed: %s", done.stderr.decode("utf-8", "replace")[-2000:])
+            raise UpdateError("pip install failed")
+
+    def menu_text(self):
+        return f"เวอร์ชัน {self.version or '?'}" + (f" · {self.status}" if self.status else "")
+
+
+updater = Updater(APP_DIR)
+main_server = None  # the LAN listener, so a restart can close it first
+
+
+def restart_app():
+    """Start a fresh copy of this script and quit this one (after an update)."""
+    tunnel.stop()
+    if main_server:
+        # Free the port before the new copy binds it (address reuse is off on purpose).
+        main_server.shutdown()
+        main_server.server_close()
+    exe = Path(sys.executable)
+    if exe.with_name("pythonw.exe").exists():
+        exe = exe.with_name("pythonw.exe")
+    subprocess.Popen([str(exe), str(Path(__file__).resolve())], cwd=APP_DIR, close_fds=True,
+                     creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+    log.info("restarting after update")
+    if tray:
+        tray.stop()
+
+
+def ask_yes_no(text, title="Netdoi super Save"):
+    MB_YESNO, MB_ICONQUESTION, MB_TOPMOST, MB_SETFOREGROUND, IDYES = 0x4, 0x20, 0x40000, 0x10000, 6
+    flags = MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND
+    return ctypes.windll.user32.MessageBoxW(None, text, title, flags) == IDYES
+
+
 def tray_image():
     try:
         # Upper part of the logo is the mountain mark; the text is unreadable at tray size.
@@ -1865,6 +2010,8 @@ def main():
         return 1
     # Clean up only after the port is bound and before serving, so no live upload is touched.
     remove_stale_parts(Handler.share_dir)
+    global main_server
+    main_server = server
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log.info("listening on port %s", config["port"])
 
@@ -1872,6 +2019,32 @@ def main():
         log.info("exit from tray")
         tunnel.stop()
         icon.stop()
+
+    def update_now():
+        if updater.lock.locked():
+            return
+        if not updater.check():
+            return  # the menu line says why (latest / dev machine / error)
+        news = "\n".join("• " + line for line in updater.subjects[:10])
+        if len(updater.subjects) > 10:
+            news += f"\n• ... อีก {len(updater.subjects) - 10} รายการ"
+        text = (f"มีเวอร์ชันใหม่ {updater.behind} รายการ:\n\n{news}\n\n"
+                "อัปเดตแล้วโปรแกรมจะเริ่มใหม่เอง\n"
+                "- ลิงก์คนนอก (ถ้าเปิดอยู่) จะปิด ต้องเปิดใหม่\n"
+                "- ไฟล์ที่กำลังส่งอยู่ต้องส่งใหม่\n\nอัปเดตเลยไหม?")
+        if not ask_yes_no(text, "อัปเดต Netdoi super Save"):
+            return
+        try:
+            updater.apply()
+        except UpdateError:
+            return
+        restart_app()
+
+    def check_updates_forever():
+        time.sleep(30)
+        while True:
+            updater.check()
+            time.sleep(UPDATE_CHECK_SECONDS)
 
     def change_pin():
         try:
@@ -1965,10 +2138,18 @@ def main():
         pystray.MenuItem("copy ลิงก์ส่งให้คนข้างนอก (วางใน LINE ได้)", lambda: copy_tunnel()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("ดู/แก้ตั้งค่า (config.json)", lambda: open_config()),
+        pystray.MenuItem(lambda _: updater.menu_text(), None, enabled=False),
+        pystray.MenuItem("อัปเดตโปรแกรม (เช็คจาก GitHub)",
+                         lambda: threading.Thread(target=update_now, daemon=True).start()),
         pystray.MenuItem("ปิดโปรแกรม", stop),
     )
     tray_images["on"] = tray_image()
     tray_images["paused"] = paused_image(tray_images["on"])
+    try:
+        updater.version = updater.git("rev-parse", "--short", "HEAD", timeout=15)
+    except UpdateError:
+        pass
+    threading.Thread(target=check_updates_forever, daemon=True).start()
     tray = pystray.Icon("netdoi_super_save", tray_images["paused" if is_paused() else "on"], tray_title(), menu)
     tray.run()
     tunnel.stop()
