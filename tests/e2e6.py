@@ -131,7 +131,7 @@ try:
     app.tunnel.pin = "11223344"
     app.tunnel.received = 0
     gauth = login(G, "11223344")
-    before = app.tunnel.last_seen
+    app.tunnel.last_seen = before = 0.0  # Windows monotonic ticks ~15 ms: start from a known value
     status, s = jpost(G, "/api/upload/start", {"dir": "", "name": names[1], "size": 5, "key": "g"}, gauth)
     request(G, "POST", f"/api/upload/piece?id={s['id']}&offset=0", b"guest", gauth)
     status, d = jpost(G, "/api/upload/finish", {"id": s["id"]}, gauth)
@@ -164,6 +164,55 @@ if "--live" in sys.argv:
     while time.time() < deadline and app.tunnel.status == "starting":
         time.sleep(0.5)
     check("live tunnel up", app.tunnel.status == "on", app.tunnel.error)
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            return None
+
+    cookie = ""
+    for _ in range(20):  # DNS for a new quick tunnel takes a few seconds
+        try:
+            urllib.request.build_opener(NoRedirect).open(app.tunnel.link, timeout=15)
+        except urllib.error.HTTPError as e:
+            cookie = (e.headers.get("Set-Cookie") or "").split(";")[0]
+            break
+        except Exception:
+            time.sleep(3)
+    check("live one-tap cookie", bool(cookie))
+
+    def tpost(path, body, ctype="application/json"):
+        req = urllib.request.Request(app.tunnel.url + path, data=body, method="POST",
+                                     headers={"Cookie": cookie, "Content-Type": ctype})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()[:200]
+
+    live_name = "_e2e6_live.bin"
+    data = os.urandom(3 * 8 * 1024 * 1024 + 999)
+    status, s = tpost("/api/upload/start", json.dumps({"dir": "", "name": live_name, "size": len(data), "key": "live"}).encode())
+    check("live start through tunnel", status == 200, s)
+    offset, piece_log = 0, []
+    while status == 200 and offset < len(data):
+        t0 = time.time()
+        status, r = tpost(f"/api/upload/piece?id={s['id']}&offset={offset}", data[offset:offset + 8 * 1024 * 1024],
+                          "application/octet-stream")
+        piece_log.append((status, round(time.time() - t0, 1)))
+        if status == 200:
+            offset = r["received"]
+    print("    pieces (status, seconds):", piece_log)
+    status, r = tpost("/api/upload/finish", json.dumps({"id": s.get("id") if isinstance(s, dict) else ""}).encode())
+    check("live pieces through tunnel", status == 200 and (share / live_name).read_bytes() == data, r)
+    (share / live_name).unlink(missing_ok=True)
+
+    # a guest request in progress keeps the tunnel open even when the idle time has passed
+    with app.tunnel.busy():
+        app.tunnel.last_seen = time.monotonic() - 10 * 3600
+        time.sleep(25)
+        check("busy tunnel stays open", app.tunnel.status == "on")
     app.tunnel.last_seen = time.monotonic() - 10 * 3600  # pretend nobody used it for hours
     deadline = time.time() + 40
     while time.time() < deadline and app.tunnel.status == "on":

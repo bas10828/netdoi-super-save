@@ -75,7 +75,7 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - `tests/e2e5.py` (in-process, no live app needed; `--live` also runs a real tunnel and logs in through it): 34 checks pass 2026-12-14.
 - Tray item "แสดง QR ให้คนข้างนอกเข้า (+ PIN)" always visible; starts the tunnel if off. User tested it for real 2026-12-14: works ("perfect").
 - One-tap link (2026-12-14): `<url>/k/<guest pin>` logs a guest in (wrong PIN counts as a fail), then 303 to `/`. Guest cookie SameSite=Lax so the cookie survives the first redirect when opened from LINE. Tray "copy ลิงก์ส่งให้คนข้างนอก (วางใน LINE ได้)" always visible, starts the tunnel if off, copies a Thai line + link, menu status says copied. QR also encodes the one-tap link. e2e5 = 39 checks pass (live part uses port 8799).
-- Auto-off (2026-12-14): `_idle_watch` closes the tunnel after 30 min without any guest request (`config.json` `tunnel_idle_minutes`); menu then says "ปิดเองแล้ว (...)". Status line counts files received from guests ("ได้รับ N ไฟล์").
+- Auto-off (2026-12-14): `_idle_watch` closes the tunnel after 30 min without any guest request (never while a guest request is in progress: `Tunnel.busy()` counter, so long downloads are safe) (`config.json` `tunnel_idle_minutes`); menu then says "ปิดเองแล้ว (...)". Status line counts files received from guests ("ได้รับ N ไฟล์").
 - Backup before this: `.bak_20261214` (.pyw + web/).
 - Tests had hard-coded `D:\THEKKBox\...` paths → now relative to the test file (2026-12-14). `tests/pylib` installed on this PC. ui_flow "list refreshed after delete" can fail once on timing (Recycle Bin slow); rerun passes.
 
@@ -84,7 +84,7 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - PIN: tray shows LAN URL + PIN, item "สุ่ม PIN มือถือใหม่ (8 หลัก, ต้อง login ใหม่)" (`update_config()`). New installs get 8 digits. Current PIN unchanged until the user clicks.
 - Crumb row wraps: path on its own line, folder buttons below (390 px).
 - setup.ps1 step 3b: cloudflared via winget (optional, non-fatal, `-NoCloudflared`). Parse-checked in PS 5.1 + 7; winget install path not run (already installed here).
-- Tests: `tests/e2e6.py` (pieces, resume, cancel, guest counter, 8-digit PIN; `--live` = real tunnel idle auto-off) 29 pass. ui_flow now also uploads a 20 MB file through the page (pieces) and waits for the Recycle Bin: 29 pass. e2e2 70, e2e4 41, e2e5 31 (+ live) pass.
+- Tests: `tests/e2e6.py` (pieces, resume, cancel, guest counter, 8-digit PIN; `--live` = 24 MB in 3 pieces through a real tunnel (1.6 s/piece, bytes match), busy tunnel stays open, idle auto-off) 32 pass with --live. Once cloudflared exited with code 1 at start (Cloudflare side, transient); app shows "tunnel หลุด กดเปิดใหม่". e2e.py / e2e3.py not run this session (e2e.py deletes new files in share root). ui_flow now also uploads a 20 MB file through the page (pieces) and waits for the Recycle Bin: 29 pass. e2e2 70, e2e4 41, e2e5 31 (+ live) pass.
 - Backup before round 3: `.bak_20261214b` (.pyw + web/).
 
 ## Open

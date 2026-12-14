@@ -9,6 +9,7 @@ tray icon shows that it is running. Settings (PIN, port, share_dir) are in
 config.json next to this script and are reloaded when the file changes.
 """
 
+import contextlib
 import ctypes
 import hashlib
 import hmac
@@ -847,9 +848,14 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(503, "ปิดการแชร์อยู่ เปิดได้จากไอคอนที่คอม")
 
     def do_GET(self):
+        if not self.guest:
+            self.serve_get()
+            return
+        with tunnel.busy():  # a long download must not be cut by the idle auto-off
+            self.serve_get()
+
+    def serve_get(self):
         path = urlsplit(self.path).path
-        if self.guest:
-            tunnel.touch()
         try:
             if path in STATIC_FILES:
                 file, content_type = STATIC_FILES[path]
@@ -895,9 +901,14 @@ class Handler(BaseHTTPRequestHandler):
             pass  # the phone went away
 
     def do_POST(self):
+        if not self.guest:
+            self.serve_post()
+            return
+        with tunnel.busy():
+            self.serve_post()
+
+    def serve_post(self):
         path = urlsplit(self.path).path
-        if self.guest:
-            tunnel.touch()
         try:
             if self.sharing_paused():
                 if path in ("/upload", "/api/upload/piece"):
@@ -1617,9 +1628,24 @@ class Tunnel:
         self.note = ""
         self.last_seen = 0.0
         self.received = 0
+        self.active = 0  # guest requests in progress
+        self.active_lock = threading.Lock()
 
     def touch(self):
         self.last_seen = time.monotonic()
+
+    @contextlib.contextmanager
+    def busy(self):
+        """Marks a guest request in progress; the idle timer counts from when it ends."""
+        with self.active_lock:
+            self.active += 1
+        self.touch()
+        try:
+            yield
+        finally:
+            with self.active_lock:
+                self.active -= 1
+            self.touch()
 
     def count_received(self):
         self.received += 1
@@ -1635,7 +1661,7 @@ class Tunnel:
     def _idle_watch(self, proc):
         while self.proc is proc:
             time.sleep(20)
-            if self.proc is proc and time.monotonic() - self.last_seen > self.idle_minutes() * 60:
+            if self.proc is proc and not self.active and time.monotonic() - self.last_seen > self.idle_minutes() * 60:
                 minutes = self.idle_minutes()
                 log.info("tunnel idle for %s min, closing", minutes)
                 self.stop(f"ปิดเองแล้ว (ไม่มีคนใช้ {minutes} นาที)")
