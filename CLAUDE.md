@@ -72,6 +72,7 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - Guests: files only. `/capture` and `/api/clips*` → 403; page gets `<body class="guest">` (CSS hides ข้อความ/จอคอม). Login lock is global for guests: 10 wrong PINs → 10 min. Upload > 95 MB refused in the page (Cloudflare 100 MB limit). Pause covers the guest listener.
 - cloudflared found via PATH or `C:\Program Files (x86)\cloudflared\cloudflared.exe` (installed on this PC). setup.ps1 does NOT install it yet (winget package is machine-wide → UAC).
 - `tests/e2e5.py` (in-process, no live app needed; `--live` also runs a real tunnel and logs in through it): 34 checks pass 2026-12-14.
+- Tray item "แสดง QR ให้คนข้างนอกเข้า (+ PIN)" always visible; starts the tunnel if off. User tested it for real 2026-12-14: works ("perfect").
 - Not done: chunked upload for > 100 MB through the tunnel.
 - Backup before this: `.bak_20261214` (.pyw + web/).
 - Tests had hard-coded `D:\THEKKBox\...` paths → now relative to the test file (2026-12-14). `tests/pylib` installed on this PC. ui_flow "list refreshed after delete" can fail once on timing (Recycle Bin slow); rerun passes.
