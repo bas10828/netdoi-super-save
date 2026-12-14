@@ -104,6 +104,19 @@ try:
     r, data = request(G, "GET", "/files/" + quote(test_file.name), headers=gauth)
     check("guest download", r.status == 200 and data == payload)
 
+    # ---- one-tap link /k/<pin>
+    r, _ = request(G, "GET", "/k/" + app.tunnel.pin)
+    cookie = r.getheader("Set-Cookie") or ""
+    check("one-tap link logs in", r.status == 303 and r.getheader("Location") == "/" and "SameSite=Lax" in cookie)
+    r, _ = request(G, "GET", "/api/list", headers={"Cookie": cookie.split(";")[0]})
+    check("one-tap cookie works", r.status == 200)
+    app.guest_fails[:] = [0, 0.0]
+    r, _ = request(G, "GET", "/k/99999999")
+    check("one-tap link with wrong PIN refused + counted", r.status == 401 and app.guest_fails[0] == 1)
+    app.guest_fails[:] = [0, 0.0]
+    r, _ = request(L, "GET", "/k/" + config["pin"])
+    check("no one-tap link on LAN", r.status == 401)
+
     # ---- new tunnel PIN ends old guest sessions
     app.tunnel.pin = "87654321"
     r, _ = request(G, "GET", "/api/list", headers=gauth)
@@ -139,7 +152,8 @@ finally:
     guest.shutdown()
 
 if "--live" in sys.argv:
-    # Real cloudflared on the configured guest port (the live app's tunnel must be off).
+    # Real cloudflared on a spare port, so it runs even while the live app has its tunnel open.
+    app.Handler.config = dict(app.Handler.config, tunnel_port=8799)
     app.tunnel.start()
     deadline = time.time() + 60
     while time.time() < deadline and app.tunnel.status == "starting":
@@ -171,6 +185,12 @@ if "--live" in sys.argv:
         except urllib.error.HTTPError as e:
             cookie = (e.headers.get("Set-Cookie") or "").split(";")[0]
         check("guest login through tunnel", bool(cookie))
+        try:
+            urllib.request.build_opener(NoRedirect).open(app.tunnel.link, timeout=15)
+            link_cookie = ""
+        except urllib.error.HTTPError as e:
+            link_cookie = (e.headers.get("Set-Cookie") or "").split(";")[0]
+        check("one-tap link through tunnel", bool(link_cookie))
         for path, method, want in [("/api/list", "GET", 200), ("/api/clips", "GET", 403), ("/capture", "POST", 403)]:
             req = urllib.request.Request(app.tunnel.url + path, method=method, headers={"Cookie": cookie},
                                          data=b"" if method == "POST" else None)

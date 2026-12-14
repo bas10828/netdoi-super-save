@@ -73,6 +73,7 @@ User rule: notes/memory about this program live in this folder (not in the globa
 - cloudflared found via PATH or `C:\Program Files (x86)\cloudflared\cloudflared.exe` (installed on this PC). setup.ps1 does NOT install it yet (winget package is machine-wide → UAC).
 - `tests/e2e5.py` (in-process, no live app needed; `--live` also runs a real tunnel and logs in through it): 34 checks pass 2026-12-14.
 - Tray item "แสดง QR ให้คนข้างนอกเข้า (+ PIN)" always visible; starts the tunnel if off. User tested it for real 2026-12-14: works ("perfect").
+- One-tap link (2026-12-14): `<url>/k/<guest pin>` logs a guest in (wrong PIN counts as a fail), then 303 to `/`. Guest cookie SameSite=Lax so the cookie survives the first redirect when opened from LINE. Tray "copy ลิงก์ส่งให้คนข้างนอก (วางใน LINE ได้)" always visible, starts the tunnel if off, copies a Thai line + link, menu status says copied. QR also encodes the one-tap link. e2e5 = 39 checks pass (live part uses port 8799).
 - Not done: chunked upload for > 100 MB through the tunnel.
 - Backup before this: `.bak_20261214` (.pyw + web/).
 - Tests had hard-coded `D:\THEKKBox\...` paths → now relative to the test file (2026-12-14). `tests/pylib` installed on this PC. ui_flow "list refreshed after delete" can fail once on timing (Recycle Bin slow); rerun passes.

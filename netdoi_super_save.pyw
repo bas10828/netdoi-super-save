@@ -828,6 +828,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, file.read_bytes(), content_type, cache="no-cache")
             elif self.sharing_paused():
                 self.paused_reply(path)
+            elif self.guest and path.startswith("/k/"):
+                # One-tap link sent by chat: the guest PIN is in the path, then a clean redirect to /.
+                self.handle_guest_login(unquote(path[len("/k/"):]).strip())
             elif path == "/":
                 if self.is_authorized():
                     page = web_file("index.html")
@@ -957,7 +960,7 @@ class Handler(BaseHTTPRequestHandler):
         elif correct:
             log.info("guest login from %s", self.client_ip())
             cookie = (f"{COOKIE_NAME}={self.session_token()}; Max-Age=86400; Path=/; "
-                      "HttpOnly; Secure; SameSite=Strict")
+                      "HttpOnly; Secure; SameSite=Lax")
             self.reply(303, headers={"Location": "/", "Set-Cookie": cookie})
         else:
             log.info("wrong guest PIN from %s", self.client_ip())
@@ -1430,6 +1433,12 @@ class Tunnel:
         self.url = None
         self.status = "off"  # off / starting / on / error
         self.error = ""
+        self.note = ""
+
+    @property
+    def link(self):
+        """One-tap link for chat apps: logs the guest in without typing the PIN."""
+        return f"{self.url}/k/{self.pin}" if self.url and self.pin else None
 
     @property
     def running(self):
@@ -1462,6 +1471,7 @@ class Tunnel:
             self.pin = "".join(secrets.choice("0123456789") for _ in range(GUEST_PIN_DIGITS))
             self.url = None
             self.error = ""
+            self.note = ""
             with fail_lock:
                 guest_fails[:] = [0, 0.0]
             try:
@@ -1538,7 +1548,7 @@ class Tunnel:
         if self.status == "starting":
             return "คนนอก: กำลังเปิด tunnel..."
         if self.status == "on":
-            return f"คนนอก: {self.url}  PIN {self.pin}"
+            return f"คนนอก: {self.note or self.url}  PIN {self.pin}"
         if self.status == "error":
             return f"คนนอก: {self.error}"
         return "คนนอก: ปิดอยู่"
@@ -1624,7 +1634,7 @@ def main():
     def open_tunnel_qr():
         if tunnel.url:
             try:
-                show_qr(tunnel.url, f"PIN {tunnel.pin}")
+                show_qr(tunnel.link, f"PIN {tunnel.pin}")
             except Exception:
                 log.exception("cannot show tunnel QR code")
 
@@ -1642,12 +1652,23 @@ def main():
             # Runs on the tray thread; cloudflared's URL arrives a few seconds later.
             threading.Thread(target=tunnel.start, args=(open_tunnel_qr,), daemon=True).start()
 
+    def copy_link():
+        if not tunnel.link:
+            return
+        try:
+            set_clipboard_text(f"กดลิงก์นี้เพื่อส่ง/รับไฟล์ (ใช้ได้ชั่วคราว):\n{tunnel.link}")
+            tunnel.note = "copy ลิงก์แล้ว วางใน LINE ได้เลย"
+        except OSError:
+            log.warning("cannot copy tunnel link", exc_info=True)
+            tunnel.note = "copy ไม่ได้ ลองกดใหม่"
+        update_tray()
+
     def copy_tunnel():
-        if tunnel.url:
-            try:
-                set_clipboard_text(f"{tunnel.url}\nPIN {tunnel.pin}")
-            except OSError:
-                log.warning("cannot copy tunnel link", exc_info=True)
+        # Starts the tunnel if needed; the link is copied once the URL is known.
+        if tunnel.link:
+            copy_link()
+        elif not tunnel.running:
+            threading.Thread(target=tunnel.start, args=(copy_link,), daemon=True).start()
 
     def open_qr():
         try:
@@ -1689,7 +1710,7 @@ def main():
                          checked=lambda _: tunnel.running),
         pystray.MenuItem(lambda _: tunnel.menu_text(), None, enabled=False),
         pystray.MenuItem("แสดง QR ให้คนข้างนอกเข้า (+ PIN)", lambda: tunnel_qr()),
-        pystray.MenuItem("copy ลิงก์คนนอก + PIN", lambda: copy_tunnel(), visible=lambda _: bool(tunnel.url)),
+        pystray.MenuItem("copy ลิงก์ส่งให้คนข้างนอก (วางใน LINE ได้)", lambda: copy_tunnel()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("ดู/แก้ตั้งค่า (config.json)", lambda: open_config()),
         pystray.MenuItem("ปิดโปรแกรม", stop),
